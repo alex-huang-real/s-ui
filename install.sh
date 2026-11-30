@@ -5,6 +5,14 @@ green='\033[0;32m'
 yellow='\033[0;33m'
 plain='\033[0m'
 
+readonly SUI_RELEASE_REPOSITORY='alex-huang-real/s-ui'
+readonly SUI_RELEASE_TAG_PATTERN='^v[0-9]+\.[0-9]+\.[0-9]+-subtoken\.[1-9][0-9]*$'
+
+if ! [[ "${1:-}" =~ $SUI_RELEASE_TAG_PATTERN ]]; then
+    printf 'Pass a published custom release tag from %s, for example v1.6.8-subtoken.1.\n' "$SUI_RELEASE_REPOSITORY" >&2
+    exit 1
+fi
+
 cur_dir=$(pwd)
 
 #############################################
@@ -13,7 +21,7 @@ cur_dir=$(pwd)
 # The installer speaks the six languages of the panel UI:
 #   en (default), fa, ru, vi, zhcn, zhtw
 # Pick one with the SUI_LANG environment variable, e.g.
-#   SUI_LANG=fa bash <(curl -Ls .../install.sh)
+#   SUI_LANG=fa bash install.sh v1.6.8-subtoken.1
 # When SUI_LANG is unset the system $LANG is used as a hint.
 #
 # Messages are stored in flat variables (MSG_<lang>_<key>) and read through
@@ -338,33 +346,31 @@ arch() {
     armv6* | armv6) echo 'armv6' ;;
     armv5* | armv5) echo 'armv5' ;;
     s390x) echo 's390x' ;;
-    *) echo -e "${green}$(t unsupported_arch)${plain}" && rm -f install.sh && exit 1 ;;
+    *) echo -e "${red}$(t unsupported_arch)${plain}" >&2; return 1 ;;
     esac
 }
-
-echo "arch: $(arch)"
 
 install_base() {
     echo -e "${yellow}$(t installing_base)${plain}"
     case "${release}" in
     centos | almalinux | rocky | oracle)
-        yum -y update && yum install -y -q wget curl tar
+        yum -y update && yum install -y -q wget curl tar jq
         ;;
     fedora | rhel)
-        dnf -y update && dnf install -y -q wget curl tar
+        dnf -y update && dnf install -y -q wget curl tar jq
         ;;
     arch | manjaro | parch)
-        pacman -Syu && pacman -Syu --noconfirm wget curl tar
+        pacman -Syu && pacman -Syu --noconfirm wget curl tar jq
         ;;
     opensuse-tumbleweed)
-        zypper refresh && zypper -q install -y wget curl tar
+        zypper refresh && zypper -q install -y wget curl tar jq
         ;;
     alpine)
         # Alpine uses apk and OpenRC; bash is needed for the s-ui menu script.
-        apk update && apk add --no-cache wget curl tar bash openrc
+        apk update && apk add --no-cache wget curl tar jq bash openrc
         ;;
     *)
-        apt-get update && apt-get install -y -q wget curl tar
+        apt-get update && apt-get install -y -q wget curl tar jq
         ;;
     esac
 }
@@ -395,7 +401,7 @@ EOF
 
 config_after_install() {
     echo -e "${yellow}$(t migrating)${plain}"
-    /usr/local/s-ui/sui migrate
+    /usr/local/s-ui/sui migrate || return 1
 
     echo -e "${yellow}$(t finished_modify)${plain}"
     read -r -p "$(t ask_modify)" config_confirm
@@ -485,29 +491,25 @@ prepare_services() {
     fi
 }
 
-# fetch downloads $1 to $2. --show-progress is wget 1.16+, and older wget
-# (CentOS 7) rejects the whole command over it. -q also hides why a download
-# failed, so on failure curl retries and prints the reason (TLS, DNS, 404).
 fetch() {
-    local opts=(-q)
-    wget --help 2>&1 | grep -q -- '--show-progress' && opts+=(--show-progress)
-    wget "${opts[@]}" -O "$2" "$1" && return 0
-    curl -fL --progress-bar -o "$2" "$1"
-}
-
-# fetch_sums downloads the release's SHA256SUMS to $2. It returns 0 when the
-# file was served, 2 when the release has none (a 404: anything built before
-# the file was published) and 1 for any other failure. Only the 404 may skip
-# verification; a network error or a stripped download must not quietly
-# install an unverified archive.
-fetch_sums() {
-    local code
-    code=$(curl -sL -o "$2" -w '%{http_code}' "$1") || code=""
-    case "$code" in
-    200) return 0 ;;
-    404) return 2 ;;
-    *) return 1 ;;
-    esac
+    local url=$1 result status next attempt
+    for ((attempt=0; attempt<10; attempt++)); do
+        case "$url" in
+            "$1" | \
+            https://release-assets.githubusercontent.com/* | https://objects.githubusercontent.com/* | \
+            https://github-releases.githubusercontent.com/*) ;;
+            *) printf 'Refusing release download outside %s.\n' "$SUI_RELEASE_REPOSITORY" >&2; return 1 ;;
+        esac
+        result=$(curl -q -fSg --proto '=https' --connect-timeout 10 --max-time 600 --progress-bar \
+            -w '%{http_code} %{redirect_url}' -o "$2" "$url") || return 1
+        read -r status next <<< "$result"
+        case "$status" in
+            200) return 0 ;;
+            301|302|303|307|308) url=$next ;;
+            *) return 1 ;;
+        esac
+    done
+    return 1
 }
 
 # verify_checksum checks the downloaded archive against the SHA256SUMS file the
@@ -541,6 +543,11 @@ verify_checksum() {
 }
 
 install_s-ui() {
+    local tag=$1 arch_name archive_name archive sums base
+    arch_name=$(arch) || exit 1
+    archive_name="s-ui-linux-$arch_name.tar.gz"
+    echo "arch: $arch_name"
+
     # A private directory, not /tmp itself. The old path was predictable, so on
     # a shared host another user could pre-create the archive or the extracted
     # tree and have root install it.
@@ -548,89 +555,71 @@ install_s-ui() {
     trap 'rm -rf "$workdir"' EXIT
     cd "$workdir" || exit 1
 
-    local archive="$workdir/s-ui-linux-$(arch).tar.gz"
-    local sums="$workdir/SHA256SUMS"
+    archive="$workdir/$archive_name"
+    sums="$workdir/SHA256SUMS"
+    base="https://github.com/$SUI_RELEASE_REPOSITORY/releases/download/$tag"
 
-    if [ $# == 0 ]; then
-        last_version=$(curl -Ls "https://api.github.com/repos/alireza0/s-ui/releases/latest" | grep '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/')
-        if [[ ! -n "$last_version" ]]; then
-            echo -e "${red}$(t fetch_fail)${plain}"
-            exit 1
-        fi
-        printf "${green}$(t got_version)${plain}\n" "${last_version}"
-    else
-        last_version=$1
-        printf "$(t begin_install)\n" "$1"
-    fi
-
-    # No --no-check-certificate. It was on every download here, which turns the
-    # whole install into an unauthenticated fetch: anyone able to intercept it
-    # chooses the binary that then runs as root.
-    local base="https://github.com/alireza0/s-ui/releases/download/${last_version}"
-    if ! fetch "${base}/s-ui-linux-$(arch).tar.gz" "$archive"; then
-        if [ $# == 0 ]; then
-            echo -e "${red}$(t download_fail)${plain}"
-        else
-            printf "${red}$(t download_ver_fail)${plain}\n" "$1"
-        fi
+    printf "$(t begin_install)\n" "$tag"
+    if ! fetch "$base/SHA256SUMS" "$sums"; then
+        echo -e "${red}$(t sums_fetch_fail)${plain}" >&2
         exit 1
     fi
-    fetch_sums "${base}/SHA256SUMS" "$sums"
-    case $? in
-    0) verify_checksum "$archive" "$sums" || exit 1 ;;
-    2) echo -e "${yellow}$(t no_checksums)${plain}" ;; # older releases have none
-    *)
-        echo -e "${red}$(t sums_fetch_fail)${plain}"
+    if ! fetch "$base/$archive_name" "$archive"; then
+        printf "${red}$(t download_ver_fail)${plain}\n" "$tag" >&2
         exit 1
-        ;;
-    esac
-
-    if [[ -e /usr/local/s-ui/ ]]; then
-        if [[ "${init_system}" == "systemd" ]]; then
-            systemctl stop s-ui
-        elif [[ "${init_system}" == "openrc" ]]; then
-            rc-service s-ui stop 2>/dev/null
-        fi
     fi
+    verify_checksum "$archive" "$sums" || exit 1
 
-    if ! tar zxf "$archive" -C "$workdir"; then
+    if ! mkdir s-ui ||
+       ! tar -xOzf "$archive" s-ui/sui >s-ui/sui ||
+       ! tar -xOzf "$archive" s-ui/s-ui.sh >s-ui/s-ui.sh ||
+       ! tar -xOzf "$archive" s-ui/s-ui.service >s-ui/s-ui.service; then
         echo -e "${red}$(t extract_fail)${plain}"
         df -h "$workdir" /usr/local 2>/dev/null
         exit 1
     fi
-    rm -f "$archive"
+    if ! grep -Fqx "readonly SUI_RELEASE_REPOSITORY='$SUI_RELEASE_REPOSITORY'" s-ui/s-ui.sh ||
+       ! bash -n s-ui/s-ui.sh; then
+        printf 'The management script in %s does not support the custom release channel.\n' "$tag" >&2
+        exit 1
+    fi
+    local version
+    if ! chmod +x s-ui/sui s-ui/s-ui.sh || ! version=$(s-ui/sui -v) ||
+       ! awk -v tag="$tag" '$1 == "S-UI" && $2 == "Release" && $3 == tag && NF == 3 { found = 1 } END { exit !found }' <<< "$version"; then
+        echo -e "${red}$(t broken_bin)${plain}" >&2
+        exit 1
+    fi
 
-    chmod +x s-ui/sui s-ui/s-ui.sh
-    cp s-ui/s-ui.sh /usr/bin/s-ui
+    if [[ -e /usr/local/s-ui/ ]]; then
+        # Preserve the running service's configuration and database path.
+        "$workdir/s-ui/sui" apply-upgrade "$init_system" /usr/local/s-ui/sui "$workdir/s-ui/s-ui.sh"
+        return $?
+    fi
+
+    install_base || exit 1
+
     if ! cp -rf s-ui /usr/local/; then
         echo -e "${red}$(t extract_fail)${plain}"
         df -h /usr/local 2>/dev/null
-        rm -rf s-ui
         exit 1
     fi
-    if ! /usr/local/s-ui/sui -v >/dev/null 2>&1; then
-        echo -e "${red}$(t broken_bin)${plain}"
-        df -h /usr/local 2>/dev/null
-        rm -rf s-ui
-        exit 1
-    fi
+    cp s-ui/s-ui.sh /usr/bin/s-ui || exit 1
     if [[ "${init_system}" == "systemd" ]]; then
-        cp -f s-ui/*.service /etc/systemd/system/
+        cp -f s-ui/*.service /etc/systemd/system/ || exit 1
     fi
-    rm -rf s-ui
 
-    config_after_install
-    prepare_services
+    config_after_install || exit 1
+    prepare_services || exit 1
 
     if [[ "${init_system}" == "openrc" ]]; then
         install_openrc_service
-        rc-update add s-ui default
-        rc-service s-ui restart
+        rc-update add s-ui default || exit 1
+        rc-service s-ui restart || exit 1
     else
-        systemctl enable s-ui --now
+        systemctl enable s-ui --now || exit 1
     fi
 
-    printf "${green}s-ui v${last_version}${plain} $(t install_finished)\n"
+    printf '%b\n' "${green}s-ui $tag${plain} $(t install_finished)"
     echo -e "$(t access_panel)${green}"
     /usr/local/s-ui/sui uri
     echo -e "${plain}"
@@ -639,5 +628,4 @@ install_s-ui() {
 }
 
 echo -e "${green}$(t executing)${plain}"
-install_base
-install_s-ui $1
+install_s-ui "$1"

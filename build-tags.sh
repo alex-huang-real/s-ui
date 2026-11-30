@@ -39,11 +39,16 @@ tags_for() {
 # Only the flags tied to the tags; callers add their own platform linking flags.
 ldflags_for() {
     case "$1" in
-        test|dev|release|windows) echo "-w -s -checklinkname=0" ;;
-        docker)                   echo "-w -s" ;;
+        test|dev|release|windows) flags="-w -s -checklinkname=0" ;;
+        docker)                   flags="-w -s" ;;
         *)
             echo "build-tags.sh: unknown build profile '$1'" >&2
             return 1
             ;;
     esac
+    if [ "${GITHUB_REF_TYPE:-}" = tag ] &&
+       printf '%s\n' "${GITHUB_REF_NAME:-}" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+-subtoken\.[1-9][0-9]*$'; then
+        flags="$flags -X github.com/alireza0/s-ui/config.releaseTag=$GITHUB_REF_NAME"
+    fi
+    printf '%s\n' "$flags"
 }

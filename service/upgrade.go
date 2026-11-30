@@ -13,7 +13,6 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"runtime/debug"
 	"strings"
@@ -25,7 +24,8 @@ import (
 )
 
 const (
-	releaseDownloadURL = "https://github.com/alireza0/s-ui/releases/download/"
+	releaseDownloadPath = "/" + releaseRepository + "/releases/download/"
+	releaseDownloadURL  = "https://github.com" + releaseDownloadPath
 	// The unit install.sh writes. Upgrading in place only makes sense for the
 	// installation that unit runs; anything else was set up by hand.
 	systemdUnit = "s-ui.service"
@@ -33,9 +33,6 @@ const (
 	// cannot fill the disk.
 	maxArchiveSize = 512 << 20
 )
-
-// Only a plain dotted tag reaches a URL or the restart script.
-var releaseTagPattern = regexp.MustCompile(`^v?[0-9]+(\.[0-9]+)*$`)
 
 var upgrading atomic.Bool
 
@@ -101,33 +98,41 @@ func releaseArch() (string, error) {
 	return "", common.NewErrorf("no release is built for %s", runtime.GOARCH)
 }
 
-// Upgrade installs the latest release over this one and has systemd restart
-// the panel on it. The files are fetched, checked and swapped in while the
-// panel keeps running, so a failure on the way leaves it as it was; only the
-// stop, migration and start run outside it, in a transient unit that outlives
-// the service it restarts.
+// Upgrade verifies the newest custom release while the panel is running and
+// schedules installation in a transient systemd unit that survives its stop.
 func (s *UpdateService) Upgrade() error {
-	info := s.CheckUpdate()
-	if info.Method != UpdateSystemd {
-		return common.NewError("this installation cannot be updated from the panel")
-	}
-	if !info.HasUpdate {
-		return common.NewError("already on the latest version")
-	}
-	if !releaseTagPattern.MatchString(info.tag) {
-		return common.NewError("unexpected release tag: ", info.tag)
+	info := s.checkUpdate(true)
+	if err := info.canUpgrade(); err != nil {
+		return err
 	}
 	if !upgrading.CompareAndSwap(false, true) {
 		return common.NewError("an update is already running")
 	}
-	err := s.upgradeTo(info.tag)
-	if err != nil {
-		upgrading.Store(false)
+	defer upgrading.Store(false)
+	return s.upgradeTo(info.tag)
+}
+
+func (info UpdateInfo) canUpgrade() error {
+	switch info.Status {
+	case updateNoRelease:
+		return common.NewError("no published subscription-token release found in ", releaseRepository)
+	case updateCheckFailed:
+		return common.NewError("unable to check for a custom release in ", releaseRepository)
 	}
-	return err
+	if !info.HasUpdate {
+		return common.NewError("already on the latest custom release")
+	}
+	if info.Method != UpdateSystemd {
+		return common.NewError("this installation cannot be updated from the panel")
+	}
+	return nil
 }
 
 func (s *UpdateService) upgradeTo(tag string) error {
+	if !releaseTagPattern.MatchString(tag) {
+		return common.NewError("unexpected custom release tag: ", tag)
+	}
+
 	arch, err := releaseArch()
 	if err != nil {
 		return err
@@ -139,17 +144,17 @@ func (s *UpdateService) upgradeTo(tag string) error {
 	if exe, err = filepath.EvalSymlinks(exe); err != nil {
 		return err
 	}
-	// It is quoted into the restart script.
-	if strings.ContainsAny(exe, "'\n") {
-		return common.NewError("unsupported install path: ", exe)
-	}
-
 	// Next to the binary, so the final rename stays on one filesystem.
 	stage, err := os.MkdirTemp(filepath.Dir(exe), ".update-")
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(stage)
+	scheduled := false
+	defer func() {
+		if !scheduled {
+			os.RemoveAll(stage)
+		}
+	}()
 
 	archiveName := "s-ui-linux-" + arch + ".tar.gz"
 	base := releaseDownloadURL + tag + "/"
@@ -174,30 +179,40 @@ func (s *UpdateService) upgradeTo(tag string) error {
 	if err := extractRelease(archive, stage); err != nil {
 		return common.NewError("unable to extract ", archiveName, ": ", err)
 	}
+	if err := checkManagementScript(filepath.Join(stage, "s-ui.sh")); err != nil {
+		return err
+	}
 	newBin := filepath.Join(stage, "sui")
-	if err := checkBinary(newBin, strings.TrimPrefix(tag, "v")); err != nil {
+	if err := checkBinary(newBin, tag); err != nil {
 		return err
 	}
 
-	// The running process keeps its own inode; the rename only changes what
-	// the next start executes.
-	if err := os.Rename(newBin, exe); err != nil {
+	if err := scheduleUpgrade(newBin, exe, filepath.Join(stage, "s-ui.sh")); err != nil {
 		return err
 	}
-	// The same files install.sh refreshes. Neither is needed to come back up,
-	// so a failure is reported and the update goes on.
-	if err := replaceFile(filepath.Join(stage, "s-ui.sh"), "/usr/bin/s-ui", 0755); err != nil {
-		logger.Warning("update: unable to replace /usr/bin/s-ui:", err)
-	}
-	if err := replaceFile(filepath.Join(stage, systemdUnit), "/etc/systemd/system/"+systemdUnit, 0644); err != nil {
-		logger.Warning("update: unable to replace the systemd unit:", err)
-	}
+	scheduled = true
+	return nil
+}
 
-	return scheduleRestart(exe)
+func releaseAssetRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return common.NewError("too many release asset redirects")
+	}
+	if req.URL.Scheme == "https" {
+		switch req.URL.Host {
+		case "github.com":
+			if strings.HasPrefix(req.URL.Path, releaseDownloadPath) && path.Clean(req.URL.Path) == req.URL.Path {
+				return nil
+			}
+		case "release-assets.githubusercontent.com", "objects.githubusercontent.com", "github-releases.githubusercontent.com":
+			return nil
+		}
+	}
+	return common.NewError("unexpected release asset redirect host: ", req.URL.Host)
 }
 
 func downloadText(url string) (string, error) {
-	client := &http.Client{Timeout: 30 * time.Second}
+	client := &http.Client{Timeout: 30 * time.Second, CheckRedirect: releaseAssetRedirect}
 	resp, err := client.Get(url)
 	if err != nil {
 		return "", err
@@ -212,7 +227,7 @@ func downloadText(url string) (string, error) {
 
 // downloadFile saves url to dst and returns its SHA-256.
 func downloadFile(url, dst string) (string, error) {
-	client := &http.Client{Timeout: 10 * time.Minute}
+	client := &http.Client{Timeout: 10 * time.Minute, CheckRedirect: releaseAssetRedirect}
 	resp, err := client.Get(url)
 	if err != nil {
 		return "", err
@@ -302,58 +317,55 @@ func extractRelease(archive, dst string) error {
 	return nil
 }
 
-// checkBinary runs the new binary once, so one that cannot start on this host
-// never replaces the one that can.
-func checkBinary(bin, version string) error {
+func checkManagementScript(filename string) error {
+	f, err := os.Open(filename)
+	if err != nil {
+		return common.NewError("unable to open the packaged management script: ", err)
+	}
+	defer f.Close()
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		if scanner.Text() == "readonly SUI_RELEASE_REPOSITORY='"+releaseRepository+"'" {
+			return nil
+		}
+	}
+	return common.NewError("the packaged management script does not use the custom release channel")
+}
+
+// Check that the executable runs on this host and was built for this release.
+func checkBinary(bin, tag string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, bin, "-v").CombinedOutput()
 	if err != nil {
 		return common.NewError("the new binary does not run on this server: ", err)
 	}
-	if !strings.Contains(string(out), version) {
-		return common.NewError("the new binary reports an unexpected version")
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.HasPrefix(line, "S-UI Release\t") && strings.TrimSpace(strings.TrimPrefix(line, "S-UI Release\t")) == tag {
+			return nil
+		}
 	}
-	return nil
+	return common.NewError("the new binary does not identify itself as release ", tag)
 }
 
-// replaceFile swaps src in for dst through a rename beside dst, so a reader
-// never sees half a file.
-func replaceFile(src, dst string, mode os.FileMode) error {
-	data, err := os.ReadFile(src)
-	if err != nil {
-		return err
+// The staged executable owns the upgrade and its staging directory after
+// scheduling. The timer lets the API respond before the service is stopped.
+func scheduleUpgrade(newBin, installed, manager string) error {
+	for _, arg := range []string{newBin, installed, manager} {
+		if strings.ContainsAny(arg, "$%\n\r") {
+			return common.NewError("unsupported upgrade path: ", arg)
+		}
 	}
-	tmp := dst + ".new"
-	if err := os.WriteFile(tmp, data, mode); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, dst); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	return nil
-}
-
-// scheduleRestart stops the service, migrates the database with the new
-// binary and starts it again, from a transient unit: a child of this process
-// would be killed with the rest of the service's cgroup on the stop. The pause
-// lets the answer to this request reach the panel first.
-func scheduleRestart(exe string) error {
-	script := "sleep 2; systemctl daemon-reload; systemctl stop s-ui; '" + exe + "' migrate; systemctl start s-ui"
 	args := []string{
-		"--no-block", "--collect",
-		"--unit", "s-ui-update-" + time.Now().Format("20060102150405"),
+		"--on-active=2s", "--timer-property=AccuracySec=1s", "--timer-property=RemainAfterElapse=no", "--collect",
+		"--unit", "s-ui-update",
 		"--description", "s-ui panel update",
+		newBin, "apply-upgrade", "systemd", installed, manager, "cleanup-stage",
 	}
-	if dbFolder, ok := os.LookupEnv("SUI_DB_FOLDER"); ok {
-		args = append(args, "--setenv", "SUI_DB_FOLDER="+dbFolder)
-	}
-	args = append(args, "/bin/sh", "-c", script)
 	out, err := exec.Command("systemd-run", args...).CombinedOutput()
 	if err != nil {
 		return common.NewError("unable to schedule the restart: ", err, " ", strings.TrimSpace(string(out)))
 	}
-	logger.Info("update installed, restarting the panel")
+	logger.Info("custom release upgrade scheduled")
 	return nil
 }

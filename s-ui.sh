@@ -4,6 +4,8 @@ red='\033[0;31m'
 green='\033[0;32m'
 yellow='\033[0;33m'
 plain='\033[0m'
+readonly SUI_RELEASE_REPOSITORY='alex-huang-real/s-ui'
+readonly SUI_RELEASE_TAG_PATTERN='^v[0-9]+\.[0-9]+\.[0-9]+-subtoken\.[1-9][0-9]*$'
 
 function LOGD() {
     echo -e "${yellow}[DEG] $* ${plain}"
@@ -82,78 +84,102 @@ before_show_menu() {
     show_menu
 }
 
-# latest_tag prints the newest published release tag, resolved the same
-# way install.sh resolves it.
+# GitHub's /latest endpoint omits the prereleases built by the release workflow.
+# Read the fork's release list and sort the custom tags by version and revision.
 latest_tag() {
-    curl -Ls "https://api.github.com/repos/alireza0/s-ui/releases/latest" | grep '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/'
-}
-
-# run_installer runs install.sh taken from a release tag, never from the
-# floating main branch. install.sh verifies the archive it downloads
-# against that release's SHA256SUMS; fetching the installer itself from
-# main would skip the whole chain -- whatever lands on main, reviewed or
-# not, would run as root on every machine that picks Install or Update,
-# with no release in between. With no argument the latest tag is used;
-# an explicit tag installs that release. The script is staged in a temp
-# file and syntax-checked first, so a failed or truncated download is
-# never executed.
-run_installer() {
-    local tag="$1" installer rc
-    if [[ -z "$tag" ]]; then
-        tag=$(latest_tag)
-    fi
-    if [[ -z "$tag" ]]; then
-        LOGE "Failed to get the release version, Please check whether the machine can connect Github"
+    local page=1 releases count selected tag tags=
+    command -v jq >/dev/null 2>&1 || {
+        echo "找不到 jq，无法读取 $SUI_RELEASE_REPOSITORY 的定制版 Release。请先安装 jq。" >&2
+        return 1
+    }
+    while :; do
+        if ! releases=$(curl -q -fsS --proto '=https' --connect-timeout 10 --max-time 30 \
+            "https://api.github.com/repos/$SUI_RELEASE_REPOSITORY/releases?per_page=100&page=$page") ||
+           ! count=$(jq -er 'if type == "array" then length else error("expected a release list") end' <<< "$releases") ||
+           ! selected=$(jq -r --arg pattern "$SUI_RELEASE_TAG_PATTERN" '
+                .[] | select(.draft == false and (.published_at | type == "string" and length > 0))
+                | .tag_name | select(type == "string") | select(test($pattern))
+            ' <<< "$releases"); then
+            echo "无法查询 $SUI_RELEASE_REPOSITORY 的定制版 Release，更新已中止。" >&2
+            return 1
+        fi
+        tags="$tags"$'\n'"$selected"
+        if (( count < 100 )); then break; fi
+        page=$((page + 1))
+    done
+    if ! tag=$(jq -Rser '
+        split("\n") | map(select(length > 0))
+        | map({tag: ., version: (ltrimstr("v") | split("-subtoken.") | join(".") | split(".") | map(tonumber))})
+        | max_by(.version) | .tag // empty
+    ' <<< "$tags"); then
+        echo "$SUI_RELEASE_REPOSITORY 未找到已发布的订阅 Token 定制版（例如 v1.6.8-subtoken.1），更新已中止。" >&2
         return 1
     fi
-    installer=$(mktemp)
-    if ! curl -fLs -o "$installer" "https://raw.githubusercontent.com/alireza0/s-ui/${tag}/install.sh" || [[ ! -s "$installer" ]] || ! bash -n "$installer"; then
-        rm -f "$installer"
-        LOGE "Failed to download the installer for ${tag}, Please check whether the machine can connect Github"
+    printf '%s\n' "$tag"
+}
+
+# A tag on the fork could accidentally point at an unmodified upstream commit.
+# Reject scripts without this fork's source lock before running or installing them.
+fetch_custom_script() {
+    local tag=$1 name=$2 file=$3
+    [[ "$tag" =~ $SUI_RELEASE_TAG_PATTERN ]] &&
+        curl -q -fsS --proto '=https' --connect-timeout 10 --max-time 30 -o "$file" \
+            "https://raw.githubusercontent.com/$SUI_RELEASE_REPOSITORY/refs/tags/$tag/$name" &&
+        grep -Fqx "readonly SUI_RELEASE_REPOSITORY='$SUI_RELEASE_REPOSITORY'" "$file" &&
+        bash -n "$file"
+}
+
+install_custom_release() {
+    local tag=$1 installer rc
+    installer=$(mktemp) || return 1
+    if ! fetch_custom_script "$tag" install.sh "$installer"; then
+        rm -f -- "$installer"
+        echo "无法验证 $SUI_RELEASE_REPOSITORY 的 $tag 定制版安装脚本，更新已中止。" >&2
         return 1
     fi
     bash "$installer" "$tag"
     rc=$?
-    rm -f "$installer"
+    rm -f -- "$installer"
     return $rc
 }
 
 install() {
-    if run_installer; then
-        if [[ $# == 0 ]]; then
-            start
-        else
-            start 0
-        fi
+    local tag
+    tag=$(latest_tag) || return 1
+    install_custom_release "$tag" || return 1
+    if [[ $# == 0 ]]; then
+        start
+    else
+        start 0
     fi
 }
 
 update() {
-    confirm "This function will forcefully reinstall the latest version, and the data will not be lost. Do you want to continue?" "n"
-    if [[ $? != 0 ]]; then
+    local tag
+    tag=$(latest_tag) || return 1
+    if ! confirm "Install $SUI_RELEASE_REPOSITORY $tag?" "n"; then
         LOGE "Cancelled"
         if [[ $# == 0 ]]; then
             before_show_menu
         fi
         return 0
     fi
-    if run_installer; then
-        LOGI "Update is complete, Panel has automatically restarted "
-        exit 0
-    fi
+    install_custom_release "$tag" || return 1
+    LOGI "Update is complete, Panel has automatically restarted "
+    exit 0
 }
 
 custom_version() {
-    echo "Enter the panel version (like v1.6.6):"
+    echo "Enter a custom release tag (for example, v1.6.8-subtoken.1):"
     read panel_version
 
-    if [ -z "$panel_version" ]; then
-        echo "Panel version cannot be empty. Exiting."
-    exit 1
+    if ! [[ "$panel_version" =~ $SUI_RELEASE_TAG_PATTERN ]]; then
+        echo "Invalid custom release tag. Exiting." >&2
+        return 1
     fi
 
     echo "Downloading and installing panel version $panel_version..."
-    run_installer "$panel_version"
+    install_custom_release "$panel_version"
 }
 
 uninstall() {
@@ -362,23 +388,19 @@ update_shell() {
     # /usr/bin/s-ui leaves a truncated root script behind when a transfer
     # dies halfway, and the rename is what makes the swap atomic.
     local tag tmp
-    tag=$(latest_tag)
-    if [[ -z "$tag" ]]; then
-        echo ""
-        LOGE "Failed to get the release version, Please check whether the machine can connect Github"
-        before_show_menu
-        return 0
-    fi
-    tmp=$(mktemp /usr/bin/.s-ui.XXXXXX)
-    if ! wget -q -O "$tmp" "https://github.com/alireza0/s-ui/raw/${tag}/s-ui.sh" || ! bash -n "$tmp"; then
+    tag=$(latest_tag) || return 1
+    tmp=$(mktemp /usr/bin/.s-ui.XXXXXX) || return 1
+    if ! fetch_custom_script "$tag" s-ui.sh "$tmp"; then
         rm -f "$tmp"
-        echo ""
-        LOGE "Failed to download script, Please check whether the machine can connect Github"
-        before_show_menu
-    else
-        chmod 755 "$tmp" && mv "$tmp" /usr/bin/s-ui
-        LOGI "Upgrade script succeeded, Please rerun the script" && exit 0
+        echo "无法验证 $SUI_RELEASE_REPOSITORY 的 $tag 管理脚本。" >&2
+        return 1
     fi
+    if ! chmod 755 "$tmp" || ! mv "$tmp" /usr/bin/s-ui; then
+        rm -f "$tmp"
+        LOGE "Failed to replace the management script."
+        return 1
+    fi
+    LOGI "Upgrade script succeeded, Please rerun the script" && exit 0
 }
 
 check_status() {

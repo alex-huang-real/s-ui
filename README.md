@@ -66,25 +66,30 @@ Full documentation lives in the [Wiki](https://github.com/alireza0/s-ui/wiki):
 
 ## Install & Upgrade to Latest Version
 
-### Linux/macOS
-```sh
-bash <(curl -Ls https://raw.githubusercontent.com/alireza0/s-ui/master/install.sh)
-```
+### Linux subscription-token releases
+
+Once this fork's management script is installed, run `sudo s-ui update` to install the highest published version and revision from [alex-huang-real/s-ui Releases](https://github.com/alex-huang-real/s-ui/releases). It requires `curl` and `jq` and recognizes tags such as `v1.6.8-subtoken.1`. Published prereleases qualify. If the fork has no matching release, the command exits with an error before it downloads an installer or stops the service.
+
+The web panel checks the same release channel. It shows when no custom release is available and offers in-place updates for supported systemd installations. Custom release builds include their full tag so the panel can distinguish revisions such as `1.6.8-subtoken.1` and `1.6.8-subtoken.2`.
+
+Both upgrade paths require the existing service to be running so they can locate its SQLite database. They stop the service, make a SQLite snapshot and run the migration against a copy. On a migration error the original program and data remain in use. The snapshot and previous executable are kept in `.s-ui-before-upgrade-*` in the database directory, and the existing service configuration is preserved.
+
+For a first installation or to select a specific custom release, obtain `install.sh` from that release's tag, then run `sudo bash install.sh v1.6.8-subtoken.1` with the actual published tag. The installer requires `curl`, `tar` and `sha256sum`. It verifies the archive for the current architecture against the release's `SHA256SUMS` before stopping S-UI.
 
 #### Installer language
 
 The installer is available in the same six languages as the panel: `en` (default), `fa`, `ru`, `vi`, `zhcn`, `zhtw`. Choose one with the `SUI_LANG` environment variable (when unset, your system `$LANG` is used as a hint):
 
 ```sh
-SUI_LANG=fa bash <(curl -Ls https://raw.githubusercontent.com/alireza0/s-ui/master/install.sh)
+sudo SUI_LANG=fa bash install.sh v1.6.8-subtoken.1
 ```
 
 ### Alpine Linux
-Alpine uses `apk` and OpenRC instead of `apt`/systemd. The install script detects Alpine automatically and sets up an OpenRC service. Since Alpine has no `bash` by default, install it first:
+Alpine uses `apk` and OpenRC instead of `apt`/systemd. The install script detects Alpine automatically and sets up an OpenRC service. Install the prerequisites first, then run the installer for your custom release.
 
 ```sh
-apk add bash
-bash <(curl -Ls https://raw.githubusercontent.com/alireza0/s-ui/master/install.sh)
+apk add bash curl tar
+bash install.sh v1.6.8-subtoken.1
 ```
 
 Manage the service with OpenRC: `rc-service s-ui start|stop|restart` and `rc-update add s-ui default`.
@@ -95,24 +100,13 @@ Manage the service with OpenRC: `rc-service s-ui start|stop|restart` and `rc-upd
 3. Run `install-windows.bat` as Administrator
 4. Follow the installation wizard
 
-## Install legacy Version
-
-**Step 1:** To install your desired legacy version, add the version to the end of the installation command. e.g., ver `v1.5.0`:
-
-```sh
-VERSION=v1.5.0 && bash <(curl -Ls https://raw.githubusercontent.com/alireza0/s-ui/$VERSION/install.sh) $VERSION
-```
-
 ## Manual installation
 
-### Linux/macOS
-1. Get the latest version of S-UI based on your OS/Architecture from GitHub: [https://github.com/alireza0/s-ui/releases/latest](https://github.com/alireza0/s-ui/releases/latest)
-2. **OPTIONAL** Get the latest version of `s-ui.sh` [https://raw.githubusercontent.com/alireza0/s-ui/master/s-ui.sh](https://raw.githubusercontent.com/alireza0/s-ui/master/s-ui.sh)
-3. **OPTIONAL** Copy `s-ui.sh` to /usr/bin/ and run `chmod +x /usr/bin/s-ui`.
-4. Extract s-ui tar.gz file to a directory of your choice and navigate to the directory where you extracted the tar.gz file.
-5. Copy *.service files to /etc/systemd/system/ and run `systemctl daemon-reload`.
-6. Enable autostart and start S-UI service using `systemctl enable s-ui --now`
-7. Start sing-box service using `systemctl enable sing-box --now`
+### Linux
+1. Download the archive for your architecture and its `SHA256SUMS` from the same [custom release](https://github.com/alex-huang-real/s-ui/releases) and verify the archive before extraction.
+2. Extract the archive. To enable the custom update command, install the `s-ui.sh` from the archive as `/usr/bin/s-ui` with mode `0755`.
+3. Copy the service files to `/etc/systemd/system/` and run `systemctl daemon-reload`.
+4. Enable autostart and start S-UI using `systemctl enable s-ui --now`.
 
 ### Windows
 1. Get the latest Windows version from GitHub: [https://github.com/alireza0/s-ui/releases/latest](https://github.com/alireza0/s-ui/releases/latest)

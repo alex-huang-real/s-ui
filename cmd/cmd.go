@@ -66,6 +66,9 @@ func ParseCmd() {
 	flag.Parse()
 	if showVersion {
 		fmt.Println("S-UI Panel\t", config.GetVersion())
+		if tag := config.GetReleaseTag(); tag != "" {
+			fmt.Println("S-UI Release\t", tag)
+		}
 		info, ok := debug.ReadBuildInfo()
 		if ok {
 			for _, dep := range info.Deps {
@@ -104,6 +107,12 @@ func ParseCmd() {
 	case "migrate":
 		if err := migration.MigrateDb(); err != nil {
 			fmt.Println("Migration failed:", err)
+			os.Exit(1)
+		}
+
+	case "apply-upgrade":
+		if err := applyUpgrade(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "Upgrade failed:", err)
 			os.Exit(1)
 		}
 

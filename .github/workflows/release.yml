@@ -417,8 +417,7 @@ jobs:
           merge-multiple: true
           path: dist
 
-      # install.sh verifies this before extracting, so a release without it
-      # silently falls back to an unauthenticated install.
+      # install.sh requires this manifest before extracting the release archive.
       - name: Generate SHA256SUMS
         run: |
           set -e

@@ -16,11 +16,17 @@ import (
 // error rather than calling log.Fatal: ImportDB calls this mid-restore, with
 // the live database already renamed away.
 func MigrateDb() error {
-	// void running on first install
-	path := config.GetDBPath()
+	return MigratePath(config.GetDBPath())
+}
+
+// MigratePath migrates an explicitly selected database, including a staged copy.
+func MigratePath(path string) error {
 	if _, err := os.Stat(path); err != nil {
-		fmt.Println("Database not found")
-		return nil
+		if os.IsNotExist(err) {
+			fmt.Println("Database not found")
+			return nil
+		}
+		return err
 	}
 
 	db, err := gorm.Open(sqlite.Open(path))
@@ -53,6 +59,9 @@ func MigrateDb() error {
 	if currentVersion == dbVersion {
 		fmt.Println("Database is up to date, no need to migrate")
 		return nil
+	}
+	if compareVersions(dbVersion, currentVersion) > 0 {
+		return fmt.Errorf("database version %s is newer than %s", dbVersion, currentVersion)
 	}
 
 	fmt.Println("Start migrating database...")

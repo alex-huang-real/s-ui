@@ -12,6 +12,9 @@ import (
 //go:embed version
 var version string
 
+// Set by the release build. The application and database keep the base version.
+var releaseTag string
+
 //go:embed name
 var name string
 
@@ -26,6 +29,10 @@ const (
 
 func GetVersion() string {
 	return strings.TrimSpace(version)
+}
+
+func GetReleaseTag() string {
+	return releaseTag
 }
 
 func GetName() string {

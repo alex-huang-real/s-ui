@@ -1,8 +1,12 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,7 +18,9 @@ import (
 )
 
 const (
-	latestReleaseURL = "https://api.github.com/repos/alireza0/s-ui/releases/latest"
+	releaseRepository = "alex-huang-real/s-ui"
+	releaseListURL    = "https://api.github.com/repos/" + releaseRepository + "/releases"
+	releasePageURL    = "https://github.com/" + releaseRepository + "/releases/tag/"
 	// GitHub allows 60 unauthenticated calls an hour per IP, shared with
 	// whatever else runs on the host; a release check needs nowhere near that.
 	updateCheckTTL = 6 * time.Hour
@@ -31,12 +37,23 @@ const (
 	UpdateManual  = "manual"
 )
 
+const (
+	updateAvailable   = "available"
+	updateCurrent     = "current"
+	updateNoRelease   = "noRelease"
+	updateCheckFailed = "checkFailed"
+)
+
+// Keep this format in sync with the release channel used by s-ui.sh.
+var releaseTagPattern = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+-subtoken\.[1-9][0-9]*$`)
+
 type UpdateInfo struct {
 	Current   string `json:"current"`
 	Latest    string `json:"latest"`
 	URL       string `json:"url"`
 	HasUpdate bool   `json:"hasUpdate"`
 	Method    string `json:"method"`
+	Status    string `json:"status"`
 	tag       string
 }
 
@@ -49,68 +66,122 @@ var updateCache struct {
 	ttl       time.Duration
 }
 
-// CheckUpdate reports the newest published release against the running
-// version. The lookup is cached for every admin, and a failure answers with
-// no newer version rather than an error: the panel only shows the result.
+// CheckUpdate reports the newest published custom release and the outcome of
+// the lookup. All panel sessions share the cache.
 func (s *UpdateService) CheckUpdate() UpdateInfo {
+	return s.checkUpdate(false)
+}
+
+func (s *UpdateService) checkUpdate(refresh bool) UpdateInfo {
 	updateCache.Lock()
 	defer updateCache.Unlock()
-	if !updateCache.checkedAt.IsZero() && time.Since(updateCache.checkedAt) < updateCache.ttl {
+	if !refresh && !updateCache.checkedAt.IsZero() && time.Since(updateCache.checkedAt) < updateCache.ttl {
 		return updateCache.info
 	}
 
 	current := config.GetVersion()
-	info := UpdateInfo{Current: current, Method: updateMethod()}
-	tag, url, err := fetchLatestRelease()
+	if tag := config.GetReleaseTag(); releaseTagPattern.MatchString(tag) {
+		current = strings.TrimPrefix(tag, "v")
+	}
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	tag, err := fetchLatestRelease(client)
+	info := makeUpdateInfo(current, updateMethod(), tag, err)
 	updateCache.ttl = updateCheckTTL
-	if err != nil {
-		logger.Warning("unable to check for a new release:", err)
+	if info.Status == updateCheckFailed || info.Status == updateNoRelease {
 		updateCache.ttl = updateRetryTTL
-	} else {
-		info.Latest = strings.TrimPrefix(tag, "v")
-		info.URL = url
-		info.tag = tag
-		info.HasUpdate = isNewerVersion(info.Latest, current)
+	}
+	if err != nil {
+		logger.Warning("unable to check for a custom release:", err)
 	}
 	updateCache.info = info
 	updateCache.checkedAt = time.Now()
 	return info
 }
 
-func fetchLatestRelease() (string, string, error) {
-	req, err := http.NewRequest("GET", latestReleaseURL, nil)
+func makeUpdateInfo(current, method, tag string, lookupErr error) UpdateInfo {
+	info := UpdateInfo{Current: current, Method: method, Status: updateNoRelease}
+	if lookupErr != nil {
+		info.Status = updateCheckFailed
+		return info
+	}
+	if !releaseTagPattern.MatchString(tag) {
+		return info
+	}
+	info.tag = tag
+	info.Latest = strings.TrimPrefix(tag, "v")
+	info.URL = releasePageURL + tag
+	info.HasUpdate = isNewerVersion(info.Latest, current)
+	info.Status = updateCurrent
+	if info.HasUpdate {
+		info.Status = updateAvailable
+	}
+	return info
+}
+
+type githubRelease struct {
+	TagName     string `json:"tag_name"`
+	Draft       *bool  `json:"draft"`
+	PublishedAt string `json:"published_at"`
+}
+
+func fetchLatestRelease(client *http.Client) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	const pageSize = 100
+	var latest string
+	for page := 1; ; page++ {
+		url := fmt.Sprintf("%s?per_page=%d&page=%d", releaseListURL, pageSize, page)
+		releases, err := fetchReleasePage(ctx, client, url)
+		if err != nil {
+			return "", err
+		}
+		for _, release := range releases {
+			if release.Draft == nil || *release.Draft || release.PublishedAt == "" || !releaseTagPattern.MatchString(release.TagName) {
+				continue
+			}
+			if _, valid := parseVersion(release.TagName); valid && (latest == "" || isNewerVersion(release.TagName, latest)) {
+				latest = release.TagName
+			}
+		}
+		if len(releases) < pageSize {
+			return latest, nil
+		}
+	}
+}
+
+func fetchReleasePage(ctx context.Context, client *http.Client, url string) ([]githubRelease, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return "", "", err
+		return nil, err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", config.GetName()+"/"+config.GetVersion())
-
-	client := &http.Client{Timeout: 10 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", "", err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", "", common.NewErrorf("release check: unexpected status code %d", resp.StatusCode)
+		return nil, common.NewErrorf("release check: unexpected status code %d", resp.StatusCode)
 	}
-	var release struct {
-		TagName string `json:"tag_name"`
-		HtmlURL string `json:"html_url"`
+	const maxPageSize = 16 << 20
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxPageSize+1))
+	if err != nil {
+		return nil, err
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&release); err != nil {
-		return "", "", err
+	if len(body) > maxPageSize {
+		return nil, common.NewError("release check: response is too large")
 	}
-	if release.TagName == "" {
-		return "", "", common.NewError("release check: no tag in the answer")
+	var releases []githubRelease
+	if err := json.Unmarshal(body, &releases); err != nil {
+		return nil, err
 	}
-	// The panel renders this URL as a link the operator is invited to
-	// click while logged in, and Vue's href binding does not filter
-	// schemes, so only the expected GitHub URL is handed on.
-	if !strings.HasPrefix(release.HtmlURL, "https://github.com/") {
-		return "", "", common.NewError("release check: unexpected URL in the answer")
+	if releases == nil {
+		return nil, common.NewError("release check: expected a release list")
 	}
-	return release.TagName, release.HtmlURL, nil
+	return releases, nil
 }
 
 // isNewerVersion compares dotted numeric versions. Anything that does not
@@ -143,6 +214,12 @@ func parseVersion(v string) ([]int, bool) {
 	v = strings.TrimPrefix(strings.TrimSpace(v), "v")
 	if v == "" {
 		return nil, false
+	}
+	if base, revision, custom := strings.Cut(v, "-subtoken."); custom {
+		if !releaseTagPattern.MatchString("v" + v) {
+			return nil, false
+		}
+		v = base + "." + revision
 	}
 	parts := strings.Split(v, ".")
 	nums := make([]int, len(parts))

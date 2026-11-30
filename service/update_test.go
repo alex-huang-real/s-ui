@@ -3,8 +3,14 @@ package service
 import (
 	"archive/tar"
 	"compress/gzip"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -23,6 +29,11 @@ func TestIsNewerVersion(t *testing.T) {
 		{"1.7.0-beta", "1.6.6", false},
 		{"", "1.6.6", false},
 		{"1.6.7", "dev", false},
+		{"v1.6.8-subtoken.1", "1.6.8", true},
+		{"v1.6.8-subtoken.10", "1.6.8-subtoken.9", true},
+		{"v1.6.8-subtoken.1", "1.6.8-subtoken.1", false},
+		{"v1.6.8-subtoken.99", "1.6.9", false},
+		{"v1.6.8-subtoken.0", "1.6.8", false},
 	}
 	for _, tc := range cases {
 		if got := isNewerVersion(tc.latest, tc.current); got != tc.want {
@@ -89,9 +100,142 @@ func TestExtractReleaseIgnoresOtherPaths(t *testing.T) {
 }
 
 func TestReleaseTagPattern(t *testing.T) {
-	for tag, want := range map[string]bool{"v1.6.7": true, "1.7.0": true, "v1.7.0-beta": false, "v1;rm": false, "": false} {
+	for tag, want := range map[string]bool{
+		"v1.6.8-subtoken.1": true, "v1.6.8-subtoken.10": true, "1.6.8-subtoken.1": false,
+		"v1.6.7": false, "v1.7.0-beta": false, "v1.6.8-subtoken.01": false, "v1.6.8-subtoken.1/foo": false, "": false,
+	} {
 		if got := releaseTagPattern.MatchString(tag); got != want {
 			t.Errorf("tag %q: got %v, want %v", tag, got, want)
+		}
+	}
+}
+
+type releaseTestTransport func(*http.Request) (*http.Response, error)
+
+func (f releaseTestTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestFetchLatestCustomRelease(t *testing.T) {
+	const published = "2026-11-26T05:19:31Z"
+	type releaseFixture struct {
+		githubRelease
+		Prerelease bool `json:"prerelease"`
+	}
+	makeRelease := func(tag string, draft bool, date string) releaseFixture {
+		return releaseFixture{githubRelease{TagName: tag, Draft: &draft, PublishedAt: date}, true}
+	}
+	stockOnly := []releaseFixture{
+		makeRelease("v1.6.8", false, published),
+		makeRelease("v7.0.0-subtoken.10", true, published),
+		makeRelease("v8.0.0-subtoken.1", false, ""),
+	}
+	firstPage := make([]releaseFixture, 100)
+	for i := range firstPage {
+		firstPage[i] = stockOnly[0]
+	}
+	firstPage[0] = makeRelease("v1.6.8-subtoken.9", false, published)
+	secondPage := append(stockOnly[:len(stockOnly):len(stockOnly)],
+		makeRelease("v1.6.7-subtoken.500", false, published),
+		makeRelease("v1.6.8-subtoken.10", false, published))
+	for _, tt := range []struct {
+		name      string
+		pages     [][]releaseFixture
+		lastCode  int
+		tag       string
+		wantError bool
+	}{
+		{name: "ignores ordinary releases and drafts", pages: [][]releaseFixture{stockOnly}},
+		{name: "includes prereleases and sorts across pages", pages: [][]releaseFixture{firstPage, secondPage}, tag: "v1.6.8-subtoken.10"},
+		{name: "no fallback when the second page fails", pages: [][]releaseFixture{firstPage, {}}, lastCode: http.StatusForbidden, wantError: true},
+		{name: "rejects an invalid response", pages: [][]releaseFixture{nil}, wantError: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			requests := 0
+			client := &http.Client{Transport: releaseTestTransport(func(req *http.Request) (*http.Response, error) {
+				requests++
+				if req.URL.Scheme != "https" || req.URL.Host != "api.github.com" ||
+					req.URL.Path != "/repos/alex-huang-real/s-ui/releases" || req.URL.Query().Get("per_page") != "100" ||
+					len(tt.pages) < requests || req.URL.Query().Get("page") != strconv.Itoa(requests) {
+					t.Fatalf("unexpected request %s", req.URL)
+				}
+				body, err := json.Marshal(tt.pages[requests-1])
+				if err != nil {
+					t.Fatal(err)
+				}
+				code := http.StatusOK
+				if requests == len(tt.pages) && tt.lastCode != 0 {
+					code = tt.lastCode
+				}
+				return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(string(body)))}, nil
+			})}
+			tag, err := fetchLatestRelease(client)
+			if tag != tt.tag || (err != nil) != tt.wantError || requests != len(tt.pages) {
+				t.Fatalf("release %q, error %v, requests %d", tag, err, requests)
+			}
+		})
+	}
+}
+
+func TestCustomReleaseUpgradeStatus(t *testing.T) {
+	for _, tt := range []struct {
+		name, tag, current, status, upgradeError string
+		lookupError                              error
+	}{
+		{name: "no release", current: "1.6.8", status: updateNoRelease, upgradeError: "no published subscription-token release"},
+		{name: "stock tag", tag: "v1.6.8", current: "1.6.8", status: updateNoRelease, upgradeError: "no published subscription-token release"},
+		{name: "lookup error", current: "1.6.8", status: updateCheckFailed, upgradeError: "unable to check", lookupError: errors.New("offline")},
+		{name: "up to date", tag: "v1.6.8-subtoken.2", current: "1.6.8-subtoken.2", status: updateCurrent, upgradeError: "already on the latest"},
+		{name: "new revision", tag: "v1.6.8-subtoken.2", current: "1.6.8-subtoken.1", status: updateAvailable},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			info := makeUpdateInfo(tt.current, UpdateSystemd, tt.tag, tt.lookupError)
+			if info.Status != tt.status || info.HasUpdate != (tt.status == updateAvailable) {
+				t.Fatalf("unexpected update info: %+v", info)
+			}
+			if info.HasUpdate && info.URL != "https://github.com/alex-huang-real/s-ui/releases/tag/"+tt.tag {
+				t.Fatalf("unexpected release URL: %s", info.URL)
+			}
+			err := info.canUpgrade()
+			if tt.upgradeError == "" && err != nil || tt.upgradeError != "" && (err == nil || !strings.Contains(err.Error(), tt.upgradeError)) {
+				t.Fatalf("unexpected upgrade error: %v", err)
+			}
+		})
+	}
+}
+
+func TestReleaseAssetRedirect(t *testing.T) {
+	for url, allowed := range map[string]bool{
+		"https://github.com/alex-huang-real/s-ui/releases/download/v1.6.8-subtoken.1/SHA256SUMS": true,
+		"https://release-assets.githubusercontent.com/github-production-release-asset/example":   true,
+		"https://github.com/alireza0/s-ui/releases/download/v1.6.8/SHA256SUMS":                   false,
+		"http://release-assets.githubusercontent.com/example":                                    false,
+		"https://example.com/package":                                                            false,
+	} {
+		req, err := http.NewRequest(http.MethodGet, url, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := releaseAssetRedirect(req, nil) == nil; got != allowed {
+			t.Errorf("redirect to %s allowed = %v, want %v", url, got, allowed)
+		}
+	}
+}
+
+func TestCheckManagementScript(t *testing.T) {
+	for _, tt := range []struct {
+		repo string
+		ok   bool
+	}{
+		{repo: "alex-huang-real/s-ui", ok: true},
+		{repo: "alireza0/s-ui", ok: false},
+	} {
+		filename := filepath.Join(t.TempDir(), "s-ui.sh")
+		if err := os.WriteFile(filename, []byte("#!/bin/bash\nreadonly SUI_RELEASE_REPOSITORY='"+tt.repo+"'\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := checkManagementScript(filename); (err == nil) != tt.ok {
+			t.Errorf("management script for %s: %v", tt.repo, err)
 		}
 	}
 }
