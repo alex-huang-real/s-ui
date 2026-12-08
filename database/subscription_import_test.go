@@ -91,7 +91,7 @@ func TestImportSubscriptionDatabase(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer upload.Close()
-			err = importDB(upload)
+			_, err = importDB(upload)
 			var got model.Client
 			switch scenario {
 			case "legacy backup":

@@ -159,6 +159,40 @@ func TestUpgradeInstallationActivatesMigratedSQLite(t *testing.T) {
 	checkUpgradeDB(t, dbPath, config.GetVersion(), true)
 }
 
+func TestPrepareDatabasePreservesExistingSubscriptionToken(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "existing.db")
+	source, err := sql.Open("sqlite3", sqliteUpgradeDSN(path, "rwc"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const token = "existing-token-before-upgrade"
+	_, err = source.Exec(`
+		CREATE TABLE settings (id INTEGER PRIMARY KEY, key TEXT, value TEXT);
+		INSERT INTO settings(key, value) VALUES ('version', '1.6.8');
+		CREATE TABLE clients (id INTEGER PRIMARY KEY, name TEXT, sub_token TEXT NOT NULL DEFAULT '');
+		INSERT INTO clients(id, name, sub_token) VALUES (7, 'existing', ?);
+	`, token)
+	if closeErr := source.Close(); err != nil || closeErr != nil {
+		t.Fatal(errors.Join(err, closeErr))
+	}
+	if err := prepareDatabase(path); err != nil {
+		t.Fatal(err)
+	}
+
+	migrated, err := sql.Open("sqlite3", sqliteUpgradeDSN(path, "ro"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer migrated.Close()
+	var gotVersion, gotToken string
+	if err := migrated.QueryRow("SELECT value FROM settings WHERE key = 'version'").Scan(&gotVersion); err != nil || gotVersion != config.GetVersion() {
+		t.Fatalf("database version %q, want %q: %v", gotVersion, config.GetVersion(), err)
+	}
+	if err := migrated.QueryRow("SELECT sub_token FROM clients WHERE id = 7").Scan(&gotToken); err != nil || gotToken != token {
+		t.Fatalf("existing subscription token changed: %v", err)
+	}
+}
+
 func TestUpgradeSnapshotIncludesUncheckpointedWAL(t *testing.T) {
 	dir := t.TempDir()
 	sourcePath := filepath.Join(dir, "live.db")
