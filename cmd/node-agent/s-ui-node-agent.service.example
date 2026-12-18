@@ -1,0 +1,23 @@
+[Unit]
+Description=s-ui remote sing-box agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=s-ui-agent
+StateDirectory=s-ui-agent
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/local/bin/s-ui-node-agent -panel https://panel.example.org/app/agent/sync -cert /etc/s-ui-agent/fullchain.pem -key /etc/s-ui-agent/privkey.pem
+Restart=on-failure
+RestartSec=5
+KillMode=control-group
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+
+[Install]
+WantedBy=multi-user.target

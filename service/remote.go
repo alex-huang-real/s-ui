@@ -1,0 +1,147 @@
+package service
+
+import (
+	"crypto/ecdh"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/alireza0/s-ui/database"
+	"github.com/alireza0/s-ui/database/model"
+	"github.com/alireza0/s-ui/internal/fleet"
+)
+
+type NodeSpec struct {
+	Name           string
+	Host           string
+	SNI            string
+	RealityPort    int
+	HYPort         int
+	Enabled        bool
+	RealityClients []uint
+	HYClients      []uint
+}
+
+var validName = regexp.MustCompile("^[a-zA-Z0-9_-]{1,48}$")
+
+func (s NodeSpec) Valid() bool {
+	return validName.MatchString(s.Name) && fleet.Domain(s.SNI) && (fleet.Domain(s.Host) || net.ParseIP(s.Host).To4() != nil) &&
+		s.RealityPort > 0 && s.RealityPort <= 65535 && s.HYPort > 0 && s.HYPort <= 65535
+}
+
+type PublishedLink struct {
+	Type   string `json:"type"`
+	Remark string `json:"remark"`
+	URI    string `json:"uri"`
+}
+type Publication map[uint][]PublishedLink
+
+func eligible(c model.Client, now int64) bool {
+	return c.Enable && (c.Expiry <= 0 || c.Expiry > now) && (c.Volume <= 0 || c.Up+c.Down < c.Volume)
+}
+
+// Build a stable per-node identity. Rotating the local protocol credential
+// rotates the derived credential without giving the node any local secrets.
+func Desired(n model.RemoteNode, clients []model.Client, now int64) (fleet.Config, Publication, error) {
+	var s NodeSpec
+	if json.Unmarshal([]byte(n.Spec), &s) != nil || !s.Valid() {
+		return fleet.Config{}, nil, fmt.Errorf("invalid node %d", n.ID)
+	}
+	derive := func(label string) []byte {
+		m := hmac.New(sha256.New, []byte(n.Seed))
+		m.Write([]byte(label))
+		return m.Sum(nil)
+	}
+	enc := base64.RawURLEncoding.EncodeToString
+	key, err := ecdh.X25519().NewPrivateKey(derive("reality"))
+	if err != nil {
+		return fleet.Config{}, nil, err
+	}
+	cfg := fleet.Config{SNI: s.SNI, RealityPort: s.RealityPort, HYPort: s.HYPort, PrivateKey: enc(key.Bytes()), ShortID: hex.EncodeToString(derive("sid")[:8])}
+	pub := Publication{}
+	if !s.Enabled {
+		return cfg, pub, nil
+	}
+	for _, c := range clients {
+		if !eligible(c, now) {
+			continue
+		}
+		id := fmt.Sprintf("client-%d", c.Id)
+		var creds map[string]json.RawMessage
+		if !slices.Contains(s.RealityClients, c.Id) && !slices.Contains(s.HYClients, c.Id) {
+			continue
+		}
+		if len(c.Config) > 0 && json.Unmarshal(c.Config, &creds) != nil {
+			return cfg, nil, fmt.Errorf("invalid client %d", c.Id)
+		}
+		add := func(proto, uri string) {
+			tag := fmt.Sprintf("remote-%d-%s-%s", n.ID, s.Name, proto)
+			pub[c.Id] = append(pub[c.Id], PublishedLink{"external", tag, uri + "#" + tag})
+		}
+		if slices.Contains(s.RealityClients, c.Id) {
+			b := derive("vless/" + id + "/" + string(creds["vless"]))[:16]
+			b[6] = b[6]&15 | 64
+			b[8] = b[8]&63 | 128
+			uuid := fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:])
+			cfg.VLESS = append(cfg.VLESS, fleet.User{Name: id, Password: uuid})
+			q := url.Values{"type": {"tcp"}, "security": {"reality"}, "pbk": {enc(key.PublicKey().Bytes())}, "sid": {cfg.ShortID}, "fp": {"chrome"}, "sni": {s.SNI}, "flow": {"xtls-rprx-vision"}}
+			add("reality", fmt.Sprintf("vless://%s@%s:%d?%s", uuid, s.Host, s.RealityPort, q.Encode()))
+		}
+		if slices.Contains(s.HYClients, c.Id) {
+			pw := enc(derive("hy2/" + id + "/" + string(creds["hysteria2"])))
+			cfg.HY2 = append(cfg.HY2, fleet.User{Name: id, Password: pw})
+			add("hy2", fmt.Sprintf("hysteria2://%s@%s:%d?security=tls&sni=%s", pw, s.Host, s.HYPort, s.Host))
+		}
+	}
+	return cfg, pub, nil
+}
+
+// Keep links transient. Saving them in clients.links would leak them across
+// assignment changes and could turn a subscription read into a persistent edit.
+func WithRemoteLinks(c *model.Client) error {
+	if !eligible(*c, time.Now().Unix()) {
+		return nil
+	}
+	var nodes []model.RemoteNode
+	if err := database.GetDB().Where("published <> ''").Order("id").Find(&nodes).Error; err != nil {
+		return err
+	}
+	var extra []PublishedLink
+	for _, n := range nodes {
+		var published Publication
+		var s NodeSpec
+		if json.Unmarshal([]byte(n.Spec), &s) != nil || !s.Enabled || json.Unmarshal([]byte(n.Published), &published) != nil {
+			continue
+		}
+		for _, link := range published[c.Id] {
+			if (strings.HasPrefix(link.URI, "vless://") && slices.Contains(s.RealityClients, c.Id)) ||
+				(strings.HasPrefix(link.URI, "hysteria2://") && slices.Contains(s.HYClients, c.Id)) {
+				extra = append(extra, link)
+			}
+		}
+	}
+	if len(extra) == 0 {
+		return nil
+	}
+	var links []json.RawMessage
+	if len(c.Links) > 0 {
+		if err := json.Unmarshal(c.Links, &links); err != nil {
+			return err
+		}
+	}
+	for _, l := range extra {
+		b, _ := json.Marshal(l)
+		links = append(links, b)
+	}
+	c.Links, _ = json.Marshal(links)
+	return nil
+}

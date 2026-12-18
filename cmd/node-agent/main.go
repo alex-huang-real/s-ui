@@ -1,0 +1,249 @@
+// node-agent polls one panel over HTTPS and manages one dedicated sing-box process.
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/alireza0/s-ui/internal/fleet"
+)
+
+type runtime interface {
+	check(string) error
+	start(string) error
+	stop() error
+	healthy() bool
+}
+type process struct {
+	bin  string
+	cmd  *exec.Cmd
+	done chan error
+}
+
+func (p *process) check(path string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	return exec.CommandContext(ctx, p.bin, "check", "-c", path).Run()
+}
+func (p *process) healthy() bool {
+	if p.cmd == nil {
+		return false
+	}
+	select {
+	case <-p.done:
+		p.cmd = nil
+		return false
+	default:
+		return true
+	}
+}
+func (p *process) start(path string) error {
+	if p.healthy() {
+		return errors.New("already running")
+	}
+	cmd := exec.Command(p.bin, "run", "-c", path)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	p.cmd = cmd
+	done := make(chan error, 1)
+	p.done = done
+	go func() { done <- cmd.Wait() }()
+	select {
+	case <-done:
+		p.cmd = nil
+		return errors.New("sing-box exited during startup")
+	case <-time.After(3 * time.Second):
+		return nil
+	}
+}
+func (p *process) stop() error {
+	if !p.healthy() {
+		return nil
+	}
+	_ = p.cmd.Process.Signal(os.Interrupt)
+	select {
+	case <-p.done:
+	case <-time.After(5 * time.Second):
+		if err := p.cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+			return err
+		}
+		<-p.done
+	}
+	p.cmd = nil
+	return nil
+}
+
+type agent struct {
+	dir, cert, key, endpoint, token string
+	runtime                         runtime
+	report                          fleet.Report
+	http                            *http.Client
+}
+
+var rollbackFailed = errors.New("rollback failed")
+
+func (a *agent) active() string { return filepath.Join(a.dir, "active.json") }
+
+// The active file is the last known good configuration. The candidate never
+// replaces it until it has passed check and survived startup.
+func (a *agent) apply(cfg fleet.Config) error {
+	data, err := cfg.Render(a.cert, a.key)
+	if err != nil {
+		return err
+	}
+	path := a.active()
+	_, statErr := os.Stat(path)
+	if statErr != nil && !os.IsNotExist(statErr) {
+		return statErr
+	}
+	if statErr == nil && !cfg.Empty() && a.runtime.healthy() {
+		if active, readErr := os.ReadFile(path); readErr == nil && bytes.Equal(data, active) {
+			return nil
+		}
+	}
+	candidate := filepath.Join(a.dir, "candidate.json")
+	if err = os.WriteFile(candidate, data, 0600); err != nil {
+		return err
+	}
+	defer os.Remove(candidate)
+	if !cfg.Empty() {
+		if err = a.runtime.check(candidate); err != nil {
+			return errors.New("validation failed")
+		}
+	}
+	if err = a.runtime.stop(); err != nil {
+		return rollbackFailed
+	}
+	if cfg.Empty() {
+		if statErr == nil {
+			err = os.Remove(path)
+		}
+	} else {
+		err = a.runtime.start(candidate)
+		if err == nil {
+			err = os.Rename(candidate, path)
+		}
+	}
+	if err != nil {
+		if a.runtime.stop() != nil || (statErr == nil && a.runtime.start(path) != nil) {
+			return rollbackFailed
+		}
+		return errors.New("activation failed; restored previous state")
+	}
+	return nil
+}
+
+func (a *agent) sync(ctx context.Context) error {
+	payload, _ := json.Marshal(a.report)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+a.token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := a.http.Do(req)
+	if err != nil {
+		return errors.New("panel unavailable")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return fmt.Errorf("panel HTTP %d", resp.StatusCode)
+	}
+	var reply fleet.Response
+	if err = json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&reply); err != nil {
+		return errors.New("invalid response")
+	}
+	if reply.Config == nil {
+		if reply.Revision == "" || reply.Revision != a.report.Applied {
+			return errors.New("invalid acknowledgement")
+		}
+		return nil
+	}
+	if reply.Config.Revision() != reply.Revision {
+		return errors.New("revision mismatch")
+	}
+	if err = a.apply(*reply.Config); err != nil {
+		a.report.Failure = "apply"
+		if errors.Is(err, rollbackFailed) {
+			a.report = fleet.Report{Failure: "rollback"}
+		}
+		return err
+	}
+	a.report = fleet.Report{Applied: reply.Revision}
+	log.Printf("applied revision %.12s", reply.Revision)
+	return nil
+}
+
+func main() {
+	var a agent
+	var bin, tokenFile string
+	flag.StringVar(&a.dir, "state", "/var/lib/s-ui-agent", "private state directory")
+	flag.StringVar(&a.endpoint, "panel", "", "HTTPS URL ending in /agent/sync")
+	flag.StringVar(&bin, "bin", "/usr/local/bin/sing-box", "sing-box binary")
+	flag.StringVar(&a.cert, "cert", "", "local HY2 full chain")
+	flag.StringVar(&a.key, "key", "", "local HY2 private key")
+	flag.StringVar(&tokenFile, "token-file", "/etc/s-ui-agent/token", "node token")
+	flag.Parse()
+	u, err := url.Parse(a.endpoint)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || !strings.HasSuffix(u.Path, "/agent/sync") {
+		log.Fatal("invalid HTTPS panel URL")
+	}
+	secret, err := os.ReadFile(tokenFile)
+	if err != nil {
+		log.Fatal(err)
+	}
+	a.token = strings.TrimSpace(string(secret))
+	if len(a.token) != 43 {
+		log.Fatal("invalid token")
+	}
+	if !filepath.IsAbs(a.dir) || !filepath.IsAbs(bin) {
+		log.Fatal("absolute paths required")
+	}
+	if err = os.MkdirAll(a.dir, 0700); err != nil {
+		log.Fatal(err)
+	}
+	a.runtime = &process{bin: bin}
+	a.http = &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	defer a.runtime.stop()
+	for {
+		if _, err = os.Stat(a.active()); err == nil && !a.runtime.healthy() {
+			a.report.Applied = ""
+			if a.runtime.start(a.active()) != nil {
+				a.report.Failure = "rollback"
+				log.Print("failed to restore active config")
+			}
+		}
+		prev := a.report.Applied
+		err = a.sync(ctx)
+		if err != nil {
+			log.Print(err)
+		}
+		wait := 20 * time.Second
+		if err == nil && prev != a.report.Applied {
+			wait = time.Second
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+	}
+}

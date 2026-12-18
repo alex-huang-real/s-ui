@@ -15,6 +15,9 @@ func settingTestDB(t *testing.T) *gorm.DB {
 	if err := database.InitDB(filepath.Join(t.TempDir(), "test.db")); err != nil {
 		t.Fatal(err)
 	}
+	if pool, err := database.GetDB().DB(); err == nil {
+		t.Cleanup(func() { _ = pool.Close() })
+	}
 	return database.GetDB()
 }
 

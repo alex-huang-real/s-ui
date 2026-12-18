@@ -20,6 +20,7 @@ func seedEveryTable(t *testing.T) {
 	t.Helper()
 
 	rows := []any{
+		&model.RemoteNode{Name: "test-remote", TokenHash: "test-hash"},
 		// The settings table used to be filled in by the per-migration flags
 		// the old InitDB wrote; migrations record the version instead, and
 		// that is what a live database carries here.
@@ -65,6 +66,7 @@ func TestBackupCarriesEveryTable(t *testing.T) {
 	if err := InitDB(filepath.Join(t.TempDir(), "test.db")); err != nil {
 		t.Fatal(err)
 	}
+	closeTestPool(t)
 	seedEveryTable(t)
 
 	contents, err := GetDb("")
@@ -96,6 +98,7 @@ func TestBackupExcludesOnlyWhatWasAsked(t *testing.T) {
 	if err := InitDB(filepath.Join(t.TempDir(), "test.db")); err != nil {
 		t.Fatal(err)
 	}
+	closeTestPool(t)
 	seedEveryTable(t)
 
 	contents, err := GetDb("stats,changes")
@@ -134,6 +137,7 @@ func TestBackupsDoNotShareATempFile(t *testing.T) {
 	if err := InitDB(filepath.Join(t.TempDir(), "test.db")); err != nil {
 		t.Fatal(err)
 	}
+	closeTestPool(t)
 	seedEveryTable(t)
 
 	first, err := GetDb("")
@@ -167,6 +171,7 @@ func TestBackupCleansUpAfterItself(t *testing.T) {
 	if err := InitDB(filepath.Join(t.TempDir(), "test.db")); err != nil {
 		t.Fatal(err)
 	}
+	closeTestPool(t)
 	dir, err := filepath.Abs(filepath.Dir(os.Args[0]))
 	if err != nil {
 		t.Fatal(err)
@@ -195,4 +200,19 @@ func backupTempFiles(t *testing.T, dir string) []string {
 		}
 	}
 	return found
+}
+
+// Windows cannot remove an open SQLite database when TempDir is cleaned up.
+func closeTestPool(t *testing.T) {
+	t.Helper()
+	dbAtOpen := GetDB()
+	t.Cleanup(func() {
+		for _, conn := range []*gorm.DB{dbAtOpen, GetDB()} {
+			if conn != nil {
+				if pool, err := conn.DB(); err == nil {
+					_ = pool.Close()
+				}
+			}
+		}
+	})
 }

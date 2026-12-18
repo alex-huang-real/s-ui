@@ -16,6 +16,9 @@ func TestClashECHConfigWithoutArmour(t *testing.T) {
 	if err := database.InitDB(filepath.Join(t.TempDir(), "test.db")); err != nil {
 		t.Fatal(err)
 	}
+	if pool, err := database.GetDB().DB(); err == nil {
+		t.Cleanup(func() { _ = pool.Close() })
+	}
 	var outbound map[string]interface{}
 	err := json.Unmarshal([]byte(`{"type": "trojan", "tag": "t", "server": "192.0.2.1", "server_port": 443, "password": "p",
 		"tls": {"enabled": true, "server_name": "real.example.com", "ech": {"enabled": true,

@@ -16,6 +16,9 @@ func clientTestDB(t *testing.T) *gorm.DB {
 	if err := database.InitDB(filepath.Join(t.TempDir(), "test.db")); err != nil {
 		t.Fatal(err)
 	}
+	if pool, err := database.GetDB().DB(); err == nil {
+		t.Cleanup(func() { _ = pool.Close() })
+	}
 	return database.GetDB()
 }
 
@@ -177,7 +180,7 @@ func TestClientNameJSONIsValid(t *testing.T) {
 		`back\slash`,
 		`both"and\`,
 		"new\nline",
-		`emoji 🎈`,
+		`emoji 馃巿`,
 	} {
 		raw := clientNameJSON(name)
 		var decoded string

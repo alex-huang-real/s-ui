@@ -16,6 +16,9 @@ func TestResetSettingsKeepsBookkeepingRows(t *testing.T) {
 	if err := database.InitDB(filepath.Join(t.TempDir(), "test.db")); err != nil {
 		t.Fatal(err)
 	}
+	if pool, err := database.GetDB().DB(); err == nil {
+		t.Cleanup(func() { _ = pool.Close() })
+	}
 	s := &SettingService{}
 
 	// The defaults, version among them, are written on first read.

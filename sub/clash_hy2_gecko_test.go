@@ -16,6 +16,9 @@ func TestClashHysteria2GeckoPacketSizes(t *testing.T) {
 	if err := database.InitDB(filepath.Join(t.TempDir(), "test.db")); err != nil {
 		t.Fatal(err)
 	}
+	if pool, err := database.GetDB().DB(); err == nil {
+		t.Cleanup(func() { _ = pool.Close() })
+	}
 	var outbound map[string]interface{}
 	err := json.Unmarshal([]byte(`{"type": "hysteria2", "tag": "hy2", "server": "192.0.2.1", "server_port": 443, "password": "p",
 		"obfs": {"type": "gecko", "password": "secret", "min_packet_size": 600, "max_packet_size": 1100},

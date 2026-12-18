@@ -94,9 +94,9 @@ func TestConfigCompat(t *testing.T) {
 				t.Fatal(err)
 			}
 			data := strings.NewReplacer(
-				"__CERT__", certPath,
-				"__KEY__", keyPath,
-				"__CACHEDIR__", cacheDir,
+				"__CERT__", filepath.ToSlash(certPath),
+				"__KEY__", filepath.ToSlash(keyPath),
+				"__CACHEDIR__", filepath.ToSlash(cacheDir),
 			).Replace(string(raw))
 
 			ctx := Context(context.Background(), InboundRegistry(), OutboundRegistry(),
@@ -155,10 +155,10 @@ func TestConfigCompatClean(t *testing.T) {
 				t.Fatal(err)
 			}
 			data := strings.NewReplacer(
-				"__ACMEDIR__", acmeDir,
-				"__CACHEDIR__", cacheDir,
-				"__CERT__", certPath,
-				"__KEY__", keyPath,
+				"__ACMEDIR__", filepath.ToSlash(acmeDir),
+				"__CACHEDIR__", filepath.ToSlash(cacheDir),
+				"__CERT__", filepath.ToSlash(certPath),
+				"__KEY__", filepath.ToSlash(keyPath),
 			).Replace(string(raw))
 
 			ctx := Context(context.Background(), InboundRegistry(), OutboundRegistry(),

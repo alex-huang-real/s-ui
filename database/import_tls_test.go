@@ -80,6 +80,7 @@ func TestImportClearsCertificatesThisServerCannotLoad(t *testing.T) {
 	if err := InitDB(config.GetDBPath()); err != nil {
 		t.Fatal(err)
 	}
+	closeTestPool(t)
 	certPath, keyPath := writeCertPair(t, t.TempDir())
 
 	cases := []struct {
@@ -182,6 +183,7 @@ func TestRestoreKeepsHeadersAndRules(t *testing.T) {
 	if err := InitDB(config.GetDBPath()); err != nil {
 		t.Fatal(err)
 	}
+	closeTestPool(t)
 	want := map[string]string{
 		"version":          config.GetVersion(),
 		"subCustomHeaders": "# comment\nProfile-Title: my panel\nX-Extra: 1",

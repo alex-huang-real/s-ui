@@ -29,6 +29,7 @@ func schema() []table {
 		{"users", &model.User{}, copyRows[model.User]},
 		{"tokens", &model.Tokens{}, copyRows[model.Tokens]},
 		{"stats", &model.Stats{}, copyRows[model.Stats]},
+		{"remote_nodes", &model.RemoteNode{}, copyRows[model.RemoteNode]},
 		{"clients", &model.Client{}, copyRows[model.Client]},
 		{"changes", &model.Changes{}, copyRows[model.Changes]},
 	}

@@ -16,6 +16,9 @@ func maintenanceService(t *testing.T, enabled bool) *ConfigService {
 	if err := database.InitDB(filepath.Join(t.TempDir(), "test.db")); err != nil {
 		t.Fatal(err)
 	}
+	if pool, err := database.GetDB().DB(); err == nil {
+		t.Cleanup(func() { _ = pool.Close() })
+	}
 	s := &ConfigService{}
 	if err := s.SettingService.SetMaintenance(enabled); err != nil {
 		t.Fatal(err)
@@ -66,6 +69,9 @@ func TestMaintenanceDefaultsOffWhenUnset(t *testing.T) {
 	if err := database.InitDB(filepath.Join(t.TempDir(), "test.db")); err != nil {
 		t.Fatal(err)
 	}
+	if pool, err := database.GetDB().DB(); err == nil {
+		t.Cleanup(func() { _ = pool.Close() })
+	}
 	s := &ConfigService{}
 	if s.inMaintenance() {
 		t.Error("maintenance reads as on before it was ever set")
@@ -78,6 +84,9 @@ func TestMaintenanceDefaultsOffWhenUnset(t *testing.T) {
 func TestSettingsSaveIgnoresMaintenance(t *testing.T) {
 	if err := database.InitDB(filepath.Join(t.TempDir(), "test.db")); err != nil {
 		t.Fatal(err)
+	}
+	if pool, err := database.GetDB().DB(); err == nil {
+		t.Cleanup(func() { _ = pool.Close() })
 	}
 	s := &SettingService{}
 	// Save updates existing rows, and the defaults are only written on first

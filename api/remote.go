@@ -1,0 +1,206 @@
+package api
+
+import (
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/alireza0/s-ui/database"
+	"github.com/alireza0/s-ui/database/model"
+	"github.com/alireza0/s-ui/internal/fleet"
+	"github.com/alireza0/s-ui/service"
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+)
+
+type nodeRequest struct {
+	service.NodeSpec
+	ID         uint
+	Generation uint64
+	Action     string
+}
+
+func randomSecret() string {
+	key := make([]byte, 32)
+	rand.Read(key)
+	return base64.RawURLEncoding.EncodeToString(key)
+}
+
+func nodeClients(db *gorm.DB) ([]model.Client, error) {
+	var clients []model.Client
+	err := db.Select("id,name,config,enable,expiry,volume,up,down").Order("id").Find(&clients).Error
+	return clients, err
+}
+
+func listNodes(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	db := database.GetDB()
+	var nodes []model.RemoteNode
+	clients, err := nodeClients(db)
+	if err == nil {
+		err = db.Order("id").Find(&nodes).Error
+	}
+	if err != nil {
+		jsonMsg(c, "", err)
+		return
+	}
+	rows := []gin.H{}
+	choices := []gin.H{}
+	for _, cl := range clients {
+		choices = append(choices, gin.H{"id": cl.Id, "name": cl.Name})
+	}
+	for _, n := range nodes {
+		cfg, _, err := service.Desired(n, clients, time.Now().Unix())
+		if err != nil {
+			jsonMsg(c, "", err)
+			return
+		}
+		rows = append(rows, gin.H{"ID": n.ID, "Spec": json.RawMessage(n.Spec), "Generation": n.Generation, "Seen": n.Seen, "Failure": n.Failure, "Ready": n.Applied == cfg.Revision() && n.Failure == "", "Applied": n.Applied, "Desired": cfg.Revision()})
+	}
+	jsonObj(c, gin.H{"nodes": rows, "clients": choices}, nil)
+}
+
+func saveNode(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
+	var r nodeRequest
+	if c.ShouldBindJSON(&r) != nil {
+		jsonMsg(c, "", errors.New("invalid node request"))
+		return
+	}
+	var token string
+	err := database.GetDB().Transaction(func(db *gorm.DB) error {
+		var n model.RemoteNode
+		if r.ID != 0 {
+			if err := db.First(&n, r.ID).Error; err != nil {
+				return err
+			}
+			if n.Generation != r.Generation {
+				return errors.New("node changed; refresh first")
+			}
+		}
+		fields := map[string]any{"generation": n.Generation + 1}
+		switch r.Action {
+		case "delete":
+			if n.ID == 0 {
+				return errors.New("node not found")
+			}
+			var s service.NodeSpec
+			cfg, _, err := service.Desired(n, nil, 0)
+			if err != nil || json.Unmarshal([]byte(n.Spec), &s) != nil || s.Enabled || n.Applied != cfg.Revision() || n.Failure != "" {
+				return errors.New("disable node and wait for agent confirmation first")
+			}
+			return db.Delete(&n).Error
+		case "rotate":
+			if n.ID == 0 {
+				return errors.New("node not found")
+			}
+			token = randomSecret()
+			fields["token_hash"] = fleet.Hash([]byte(token))
+			fields["seen"] = 0
+		case "save":
+			if !r.Valid() {
+				return errors.New("invalid name, host, SNI or port")
+			}
+			var ids []uint
+			if err := db.Model(&model.Client{}).Pluck("id", &ids).Error; err != nil {
+				return err
+			}
+			known := map[uint]bool{}
+			for _, id := range ids {
+				known[id] = true
+			}
+			for _, id := range append(r.RealityClients, r.HYClients...) {
+				if !known[id] {
+					return errors.New("unknown client")
+				}
+			}
+			if r.RealityClients == nil {
+				r.RealityClients = []uint{}
+			}
+			if r.HYClients == nil {
+				r.HYClients = []uint{}
+			}
+			b, _ := json.Marshal(r.NodeSpec)
+			if n.ID == 0 {
+				token = randomSecret()
+				n = model.RemoteNode{Name: r.Name, Spec: string(b), Seed: randomSecret(), TokenHash: fleet.Hash([]byte(token)), Generation: 1}
+				return db.Create(&n).Error
+			}
+			fields["spec"] = string(b)
+			fields["name"] = r.Name
+		default:
+			return errors.New("unknown node action")
+		}
+		return db.Model(&n).Updates(fields).Error
+	})
+	if err != nil {
+		jsonMsg(c, "", err)
+		return
+	}
+	jsonObj(c, gin.H{"token": token}, nil)
+}
+
+// AgentSync is independent of the admin session and cannot call the panel API.
+// A stale acknowledgement never publishes a superseded snapshot.
+func AgentSync(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	token, ok := strings.CutPrefix(c.GetHeader("Authorization"), "Bearer ")
+	if !ok || len(token) != 43 {
+		c.Status(401)
+		return
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1024)
+	var report fleet.Report
+	if c.ShouldBindJSON(&report) != nil {
+		c.Status(400)
+		return
+	}
+	var reply fleet.Response
+	err := database.GetDB().Transaction(func(db *gorm.DB) error {
+		var n model.RemoteNode
+		if err := db.Where("token_hash = ?", fleet.Hash([]byte(token))).First(&n).Error; err != nil {
+			return err
+		}
+		clients, err := nodeClients(db)
+		if err != nil {
+			return err
+		}
+		now := time.Now().Unix()
+		cfg, pub, err := service.Desired(n, clients, now)
+		if err != nil {
+			return err
+		}
+		reply.Revision = cfg.Revision()
+		fields := map[string]any{"seen": now, "failure": ""}
+		if report.Failure != "" {
+			fields["failure"] = "apply failed"
+			if report.Failure == "rollback" {
+				fields["failure"] = "rollback failed"
+			}
+		}
+		if report.Applied == reply.Revision && report.Failure == "" {
+			b, _ := json.Marshal(pub)
+			if n.Applied != reply.Revision || n.Published != string(b) {
+				fields["applied"] = reply.Revision
+				fields["published"] = string(b)
+			}
+		} else {
+			reply.Config = &cfg
+		}
+		return db.Model(&n).Updates(fields).Error
+	})
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		c.Status(401)
+		return
+	}
+	if err != nil {
+		c.Status(503)
+		return
+	}
+	c.JSON(200, reply)
+}

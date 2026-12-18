@@ -14,6 +14,7 @@ func TestEnableColumnDefaultsExistingInboundsOn(t *testing.T) {
 	if err := InitDB(path); err != nil {
 		t.Fatal(err)
 	}
+	closeTestPool(t)
 	if err := db.Exec("ALTER TABLE inbounds DROP COLUMN enable").Error; err != nil {
 		t.Fatal(err)
 	}
@@ -23,6 +24,7 @@ func TestEnableColumnDefaultsExistingInboundsOn(t *testing.T) {
 	if err := InitDB(path); err != nil {
 		t.Fatal(err)
 	}
+	closeTestPool(t)
 	var inbound model.Inbound
 	if err := db.Where("tag = ?", "old").First(&inbound).Error; err != nil {
 		t.Fatal(err)
