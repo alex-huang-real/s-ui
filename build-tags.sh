@@ -50,7 +50,7 @@ ldflags_for() {
     if [ "${GITHUB_REF_TYPE:-}" = tag ]; then
         release_tag=${GITHUB_REF_NAME:-}
     elif [ -z "$release_tag" ] && [ "${GITHUB_REF_NAME:-}" = feature/multi-node ]; then
-        release_tag=v1.6.10-multi-node.1
+        release_tag=v1.6.10-multi-node.2
     fi
     if [ -n "$release_tag" ] &&
        printf '%s\n' "$release_tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+-[A-Za-z0-9]+(-[A-Za-z0-9]+)*\.[1-9][0-9]*$'; then
