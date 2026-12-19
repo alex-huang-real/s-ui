@@ -126,6 +126,7 @@ func (a *agent) runLocal(ctx context.Context) error {
 			health.StatsOK = health.Running && a.sampleLocal() == nil
 			a.report.Health = health
 			a.report.Usage = a.mon.totals
+			a.collectTelemetry("handoff")
 			prev := a.report.Applied
 			err := a.sync(ctx)
 			wait := 20 * time.Second
@@ -133,6 +134,8 @@ func (a *agent) runLocal(ctx context.Context) error {
 				log.Print("handoff sync: ", err)
 			} else if prev != a.report.Applied {
 				wait = time.Second
+			} else {
+				wait = a.telemetryWait(wait)
 			}
 			next = time.Now().Add(wait)
 		}

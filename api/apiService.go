@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"runtime"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/alireza0/s-ui/database"
@@ -224,6 +225,48 @@ func (a *ApiService) GetStats(c *gin.Context) {
 
 func (a *ApiService) GetStatus(c *gin.Context) {
 	request := c.Query("r")
+	node := strings.TrimSpace(c.Query("node"))
+	if node != "" && node != "panel" {
+		fields := strings.Split(request, ",")
+		service.WatchTelemetry(node, fields)
+		snap, watching, updatedAt := service.LatestTelemetry(node)
+		meta := map[string]interface{}{
+			"node":      node,
+			"watching":  watching,
+			"updatedAt": updatedAt,
+		}
+		result := map[string]interface{}{
+			"_meta": meta,
+		}
+		if snap != nil {
+			if snap.CPU != nil {
+				result["cpu"] = *snap.CPU
+			}
+			if snap.Mem != nil {
+				result["mem"] = snap.Mem
+			}
+			if snap.Dsk != nil {
+				result["dsk"] = snap.Dsk
+			}
+			if snap.Swp != nil {
+				result["swp"] = snap.Swp
+			}
+			if snap.Net != nil {
+				result["net"] = snap.Net
+			}
+			if snap.DIO != nil {
+				result["dio"] = snap.DIO
+			}
+			if snap.Sys != nil {
+				result["sys"] = snap.Sys
+			}
+			if snap.SBD != nil {
+				result["sbd"] = snap.SBD
+			}
+		}
+		jsonObj(c, result, nil)
+		return
+	}
 	result := a.ServerService.GetStatus(request)
 	// A core that is down on purpose looks exactly like a core that crashed,
 	// and the panel has to tell the operator which one it is looking at.

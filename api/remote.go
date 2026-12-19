@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -194,15 +195,21 @@ func AgentSync(c *gin.Context) {
 			c.Status(409)
 			return
 		}
+		if report.Telemetry != nil {
+			service.RecordTelemetry("local", report.Telemetry)
+		}
+		reply.Telemetry = service.TelemetryDirective("local")
 		c.JSON(http.StatusOK, reply)
 		return
 	}
 	reply := fleet.Response{Protocol: report.Protocol}
+	var nodeKey string
 	err := database.GetDB().Transaction(func(db *gorm.DB) error {
 		var n model.RemoteNode
 		if err := db.Where("token_hash = ?", fleet.Hash([]byte(token))).First(&n).Error; err != nil {
 			return err
 		}
+		nodeKey = fmt.Sprintf("remote:%d", n.ID)
 		if err := recordUsage(db, &n, report.Usage); err != nil {
 			return err
 		}
@@ -250,6 +257,12 @@ func AgentSync(c *gin.Context) {
 	if err != nil {
 		c.Status(503)
 		return
+	}
+	if nodeKey != "" {
+		if report.Telemetry != nil {
+			service.RecordTelemetry(nodeKey, report.Telemetry)
+		}
+		reply.Telemetry = service.TelemetryDirective(nodeKey)
 	}
 	c.JSON(200, reply)
 }

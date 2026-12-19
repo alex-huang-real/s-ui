@@ -53,20 +53,22 @@ type Health struct {
 	ProbeMS int64
 }
 type Report struct {
-	Epoch    string  `json:",omitempty"`
-	Protocol int     `json:",omitempty"`
-	Usage    Usage   `json:",omitempty"`
-	Health   *Health `json:",omitempty"`
-	Applied  string
-	Failure  string
+	Epoch     string     `json:",omitempty"`
+	Protocol  int        `json:",omitempty"`
+	Usage     Usage      `json:",omitempty"`
+	Health    *Health    `json:",omitempty"`
+	Telemetry *Telemetry `json:",omitempty"`
+	Applied   string
+	Failure   string
 }
 type Response struct {
-	Epoch    string `json:",omitempty"`
-	Receipt  string `json:",omitempty"`
-	Local    Grants `json:",omitempty"`
-	Protocol int    `json:",omitempty"`
-	Revision string
-	Config   *Config `json:",omitempty"`
+	Epoch     string            `json:",omitempty"`
+	Receipt   string            `json:",omitempty"`
+	Local     Grants            `json:",omitempty"`
+	Protocol  int               `json:",omitempty"`
+	Telemetry *TelemetryRequest `json:",omitempty"`
+	Revision  string
+	Config    *Config `json:",omitempty"`
 }
 
 func Hash(b []byte) string        { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }

@@ -40,6 +40,30 @@ type process struct {
 	cmd        *exec.Cmd
 	done       chan error
 	generation int
+	startedAt  time.Time
+}
+
+type telemetryProvider interface {
+	telemetry(mode string) fleet.SingBoxTelemetry
+}
+
+func (p *process) telemetry(mode string) fleet.SingBoxTelemetry {
+	running := p.healthy()
+	out := fleet.SingBoxTelemetry{Running: running, Mode: mode}
+	if !running || p.cmd == nil || p.cmd.Process == nil {
+		return out
+	}
+	stats := &fleet.SingBoxStats{}
+	if rss := fleet.ProcessMemoryRSS(p.cmd.Process.Pid); rss > 0 {
+		stats.Alloc = rss
+	}
+	if !p.startedAt.IsZero() {
+		if up := time.Since(p.startedAt).Seconds(); up > 0 {
+			stats.Uptime = uint32(up)
+		}
+	}
+	out.Stats = stats
+	return out
 }
 
 func (p *process) check(path string) error {
@@ -77,6 +101,7 @@ func (p *process) start(path string) error {
 		return errors.New("sing-box exited during startup")
 	case <-time.After(3 * time.Second):
 		p.generation++
+		p.startedAt = time.Now()
 		return nil
 	}
 }
@@ -103,7 +128,42 @@ type agent struct {
 	dir, cert, key, endpoint, token string
 	runtime                         runtime
 	report                          fleet.Report
+	telemetryReq                    *fleet.TelemetryRequest
 	http                            *http.Client
+}
+
+func (a *agent) singBoxTelemetry(mode string) fleet.SingBoxTelemetry {
+	if tp, ok := a.runtime.(telemetryProvider); ok {
+		return tp.telemetry(mode)
+	}
+	return fleet.SingBoxTelemetry{Running: a.runtime.healthy(), Mode: mode}
+}
+
+func (a *agent) collectTelemetry(mode string) {
+	if a.telemetryReq == nil || len(a.telemetryReq.Fields) == 0 {
+		a.report.Telemetry = nil
+		return
+	}
+	appVer, coreVer := "", ""
+	if a.mon != nil && a.mon.health.Capabilities != nil {
+		appVer = a.mon.health.Capabilities.Agent
+		coreVer = a.mon.health.Capabilities.Kernel
+	}
+	a.report.Telemetry = fleet.CollectTelemetry(a.telemetryReq.Fields, a.singBoxTelemetry(mode), appVer, coreVer)
+}
+
+func (a *agent) telemetryWait(defaultWait time.Duration) time.Duration {
+	if a.telemetryReq == nil || len(a.telemetryReq.Fields) == 0 {
+		return defaultWait
+	}
+	sec := a.telemetryReq.IntervalSec
+	if sec < 2 {
+		sec = 2
+	}
+	if sec > 10 {
+		sec = 10
+	}
+	return time.Duration(sec) * time.Second
 }
 
 var rollbackFailed = errors.New("rollback failed")
@@ -207,6 +267,7 @@ func (a *agent) sync(ctx context.Context) error {
 	if reply.Protocol != 0 && reply.Protocol != fleet.ProtocolVersion {
 		return errors.New("unsupported panel protocol")
 	}
+	a.telemetryReq = reply.Telemetry
 	if a.local != nil {
 		return a.acceptLocal(reply)
 	}
@@ -401,14 +462,19 @@ func main() {
 			}
 		}
 		a.observe(ctx)
+		a.collectTelemetry(*mode)
 		prev := a.report.Applied
 		err = a.sync(ctx)
 		if err != nil {
 			log.Print(err)
 		}
 		wait := 20 * time.Second
-		if err == nil && prev != a.report.Applied {
-			wait = time.Second
+		if err == nil {
+			if prev != a.report.Applied {
+				wait = time.Second
+			} else {
+				wait = a.telemetryWait(wait)
+			}
 		}
 		select {
 		case <-ctx.Done():

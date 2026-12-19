@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"os"
+	goruntime "runtime"
 	"runtime/debug"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/alireza0/s-ui/core/sessiontracker"
 	"github.com/alireza0/s-ui/internal/fleet"
@@ -25,9 +27,31 @@ type embedded struct {
 	stats      *sessiontracker.Tracker
 	generation int
 	cancel     context.CancelFunc
+	startedAt  time.Time
 }
 
 func (e *embedded) healthy() bool { return e.instance != nil }
+
+func (e *embedded) telemetry(mode string) fleet.SingBoxTelemetry {
+	var rtm goruntime.MemStats
+	goruntime.ReadMemStats(&rtm)
+	running := e.healthy()
+	var uptime uint32
+	if running && !e.startedAt.IsZero() {
+		if up := time.Since(e.startedAt).Seconds(); up > 0 {
+			uptime = uint32(up)
+		}
+	}
+	return fleet.SingBoxTelemetry{
+		Running: running,
+		Mode:    mode,
+		Stats: &fleet.SingBoxStats{
+			NumGoroutine: uint32(goruntime.NumGoroutine()),
+			Alloc:        rtm.Alloc,
+			Uptime:       uptime,
+		},
+	}
+}
 
 func loadEmbedded(ctx context.Context, path string) (*box.Box, *sessiontracker.Tracker, error) {
 	data, err := os.ReadFile(path)
@@ -91,6 +115,7 @@ func (e *embedded) start(path string) error {
 		return err
 	}
 	e.instance, e.stats, e.cancel = b, stats, cancel
+	e.startedAt = time.Now()
 	e.generation++
 	return nil
 }
