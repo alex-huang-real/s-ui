@@ -24,19 +24,40 @@ type Config struct {
 }
 type Bytes struct{ Up, Down int64 }
 type Usage map[uint]Bytes
+
+// Wire version zero denotes a pre-negotiation peer. Config must stay
+// unchanged: its JSON hash is also the deployed revision on older nodes.
+const ProtocolVersion = 1
+
+type Capabilities struct {
+	Agent               string
+	Kernel              string
+	BuildTags           []string
+	Protocols           []string
+	LocalRenewal        bool
+	ManagedCertificates bool
+	Tasks               bool
+}
 type Health struct {
+	Capabilities                *Capabilities `json:",omitempty"`
 	Running, StatsOK, CertError bool
 	Expires                     int64
 	// 0 means disabled, -1 means unreachable.
 	ProbeMS int64
 }
 type Report struct {
-	Usage   Usage   `json:",omitempty"`
-	Health  *Health `json:",omitempty"`
-	Applied string
-	Failure string
+	Epoch    string  `json:",omitempty"`
+	Protocol int     `json:",omitempty"`
+	Usage    Usage   `json:",omitempty"`
+	Health   *Health `json:",omitempty"`
+	Applied  string
+	Failure  string
 }
 type Response struct {
+	Epoch    string `json:",omitempty"`
+	Receipt  string `json:",omitempty"`
+	Local    Grants `json:",omitempty"`
+	Protocol int    `json:",omitempty"`
 	Revision string
 	Config   *Config `json:",omitempty"`
 }

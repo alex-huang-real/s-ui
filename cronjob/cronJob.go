@@ -38,8 +38,9 @@ func (c *CronJob) Start(loc *time.Location, trafficAge int, statsBucketSeconds i
 		}
 	}
 
-	// Start stats job
-	addJob("@every 10s", NewStatsJob(trafficAge > 0, statsBucketSeconds), "stats job")
+	if service.EmbeddedEnabled() {
+		addJob("@every 10s", NewStatsJob(trafficAge > 0, statsBucketSeconds), "stats job")
+	}
 	// Start expiry job
 	addJob("@every 1m", NewDepleteJob(), "deplete job")
 	// Periodic global traffic reset. Polled rather than scheduled on the spec
@@ -50,8 +51,9 @@ func (c *CronJob) Start(loc *time.Location, trafficAge int, statsBucketSeconds i
 	if trafficAge > 0 {
 		addJob("@daily", NewDelStatsJob(trafficAge), "old stats cleanup")
 	}
-	// Start core if it is not running
-	addJob("@every 5s", NewCheckCoreJob(), "core watchdog")
+	if service.EmbeddedEnabled() {
+		addJob("@every 5s", NewCheckCoreJob(), "core watchdog")
+	}
 	// database WAL checkpoint
 	addJob("@every 10m", NewWALCheckpointJob(), "WAL checkpoint")
 
@@ -61,6 +63,7 @@ func (c *CronJob) Start(loc *time.Location, trafficAge int, statsBucketSeconds i
 
 func (c *CronJob) Stop() {
 	if c.cron != nil {
-		c.cron.Stop()
+		// Do not hand off sampling while an earlier drain is still committing.
+		<-c.cron.Stop().Done()
 	}
 }

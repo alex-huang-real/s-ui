@@ -167,14 +167,14 @@ func (s *ServerService) GetSingboxInfo() map[string]interface{} {
 	// One GetInstance, then a nil check. Reading IsRunning and dereferencing
 	// GetInstance separately let a stop land in between, and this is the
 	// endpoint the dashboard polls every few seconds.
-	box := corePtr.GetInstance()
+	box := localBox()
 	isRunning := box != nil
 	uptime := uint32(0)
 	if isRunning {
 		uptime = box.Uptime()
 	}
 	return map[string]interface{}{
-		"running": isRunning,
+		"running": isRunning, "mode": runtimeMode, "embedded": corePtr != nil,
 		"stats": map[string]interface{}{
 			"NumGoroutine": uint32(runtime.NumGoroutine()),
 			"Alloc":        rtm.Alloc,

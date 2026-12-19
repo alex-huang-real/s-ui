@@ -75,7 +75,24 @@ func TestBoxAcceptance(t *testing.T) {
 		in.(object)["listen"] = "127.0.0.1"
 	}
 	ins[0].(object)["tls"].(object)["reality"].(object)["handshake"] = object{"server": "127.0.0.1", "server_port": hs.Listener.Addr().(*net.TCPAddr).Port}
+	// Import historical users with names unrelated to their database IDs.
+	delete(server, "experimental")
+	for i, name := range []string{"alice", "bob"} {
+		ins[i].(object)["users"].([]any)[0].(object)["name"] = name
+	}
 	data, _ = json.Marshal(server)
+	template, grants, err := fleet.SplitLocal(data, map[string]uint{"alice": 1, "bob": 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, a.mon.identities, err = grants.RenderLocal(template, statsAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = json.Unmarshal(data, &server); err != nil {
+		t.Fatal(err)
+	}
+	ins = server["inbounds"].([]any)
 	if err = a.activate(data, false); err != nil {
 		path := filepath.Join(dir, "debug.json")
 		os.WriteFile(path, data, 0600)

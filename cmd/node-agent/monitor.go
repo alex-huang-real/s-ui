@@ -22,6 +22,7 @@ import (
 const statsAddr = "127.0.0.1:19085"
 
 type monitor struct {
+	identities       map[string]uint
 	roots            *x509.CertPool
 	name, probe      string
 	totals, previous fleet.Usage
@@ -63,7 +64,17 @@ func (m *monitor) collect(ctx context.Context, dir string, pid int, addr string)
 	for _, s := range reply.Stat {
 		var id uint
 		var direction string
-		if _, err := fmt.Sscanf(s.Name, "user>>>client-%d>>>traffic>>>%s", &id, &direction); err != nil || id == 0 || s.Value < 0 {
+		if m.identities != nil {
+			name, dir, found := strings.Cut(strings.TrimPrefix(s.Name, "user>>>"), ">>>traffic>>>")
+			if !found || !strings.HasPrefix(s.Name, "user>>>") {
+				continue
+			}
+			id = m.identities[name]
+			direction = dir
+			if id == 0 || s.Value < 0 {
+				return errors.New("unmapped local counter")
+			}
+		} else if _, err := fmt.Sscanf(s.Name, "user>>>client-%d>>>traffic>>>%s", &id, &direction); err != nil || id == 0 || s.Value < 0 {
 			continue
 		}
 		v := sample[id]
@@ -104,15 +115,7 @@ func (m *monitor) accumulate(dir string, pid int, sample fleet.Usage) error {
 		changed = true
 	}
 	if changed {
-		b, err := json.Marshal(next)
-		if err != nil {
-			return err
-		}
-		path := filepath.Join(dir, "usage.json")
-		if err = os.WriteFile(path+".tmp", b, 0600); err != nil {
-			return err
-		}
-		if err = os.Rename(path+".tmp", path); err != nil {
+		if err := fleet.WriteState(dir, "usage.json", next); err != nil {
 			return err
 		}
 	}

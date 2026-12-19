@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"log"
 
 	"github.com/alireza0/s-ui/config"
@@ -17,19 +18,27 @@ import (
 
 type APP struct {
 	service.SettingService
-	configService *service.ConfigService
-	webServer     *web.Server
-	subServer     *sub.Server
-	cronJob       *cronjob.CronJob
-	logger        *logging.Logger
-	core          *core.Core
+	configService      *service.ConfigService
+	webServer          *web.Server
+	subServer          *sub.Server
+	cronJob            *cronjob.CronJob
+	logger             *logging.Logger
+	core               *core.Core
+	saveTraffic        bool
+	statsBucketSeconds int64
 }
 
 func NewApp() *APP {
 	return &APP{}
 }
 
-func (a *APP) Init() error {
+func (a *APP) Init() error { return a.InitMode("legacy") }
+
+func (a *APP) InitMode(mode string) error {
+	if err := service.ValidateRuntimeMode(mode); err != nil {
+		return err
+	}
+	log.Printf("runtime mode: %s", mode)
 	log.Printf("%v %v", config.GetName(), config.GetVersion())
 
 	a.initLog()
@@ -39,16 +48,27 @@ func (a *APP) Init() error {
 		return err
 	}
 
+	if mode != "controller" {
+		active, e := service.HandoffOpen(database.GetDB())
+		if e != nil {
+			return e
+		}
+		if active {
+			return errors.New("cannot start embedded core during an open handoff")
+		}
+	}
 	// Init Setting
 	a.SettingService.GetAllSetting()
 
-	a.core = core.NewCore()
+	a.core = nil
+	if mode != "controller" {
+		a.core = core.NewCore()
+	}
+	a.configService = service.InitRuntime(mode, a.core)
 
 	a.cronJob = cronjob.NewCronJob()
 	a.webServer = web.NewServer()
 	a.subServer = sub.NewServer()
-
-	a.configService = service.NewConfigService(a.core)
 
 	return nil
 }
@@ -69,6 +89,7 @@ func (a *APP) Start() error {
 		return err
 	}
 
+	a.saveTraffic, a.statsBucketSeconds = trafficAge > 0, statsBucketSeconds
 	err = a.cronJob.Start(loc, trafficAge, statsBucketSeconds)
 	if err != nil {
 		return err
@@ -84,6 +105,9 @@ func (a *APP) Start() error {
 		return err
 	}
 
+	if a.core == nil {
+		return nil
+	}
 	// StartCore does nothing while maintenance is on, so say why rather than
 	// leave the operator looking at a panel that came up with no core.
 	if maintenance, mErr := a.SettingService.GetMaintenance(); mErr == nil && maintenance {
@@ -98,20 +122,36 @@ func (a *APP) Start() error {
 	return nil
 }
 
-func (a *APP) Stop() {
+func (a *APP) Stop() { _ = a.Shutdown() }
+func (a *APP) Shutdown() error {
+	var result error
 	a.cronJob.Stop()
 	err := a.subServer.Stop()
 	if err != nil {
+		result = err
 		logger.Warning("stop Sub Server err:", err)
 	}
 	err = a.webServer.Stop()
 	if err != nil {
+		result = err
 		logger.Warning("stop Web Server err:", err)
+	}
+	// Only the embedded owner can drain the local session tracker. A clean
+	// sample still requires operators to drain active connections first.
+	if a.core != nil && a.core.IsRunning() {
+		if err := new(service.StatsService).SaveStats(a.saveTraffic, a.statsBucketSeconds); err != nil {
+			result = err
+			logger.Error("final embedded traffic sample failed: ", err)
+		} else {
+			logger.Info("final embedded traffic sample complete")
+		}
 	}
 	err = a.configService.StopCore()
 	if err != nil {
+		result = err
 		logger.Warning("stop Core err:", err)
 	}
+	return result
 }
 
 func (a *APP) initLog() {

@@ -55,12 +55,13 @@ func (a *ApiService) getData(c *gin.Context) (interface{}, error) {
 	if mErr != nil {
 		logger.Warning("unable to read maintenance setting:", mErr)
 	}
-	data["maintenance"] = maintenance
+	data["maintenance"] = maintenance && service.EmbeddedEnabled()
 
 	sysInfo := a.ServerService.GetSingboxInfo()
 	// A core stopped on purpose is not a failure to report; without this the
 	// panel raises the last log as an error on every poll of a quiet system.
-	if sysInfo["running"] == false && !maintenance {
+	data["runtimeMode"] = sysInfo["mode"]
+	if service.EmbeddedEnabled() && sysInfo["running"] == false && !maintenance {
 		logs := a.ServerService.GetLogs("1", "debug")
 		if len(logs) > 0 {
 			data["lastLog"] = logs[0]
@@ -231,7 +232,7 @@ func (a *ApiService) GetStatus(c *gin.Context) {
 		if err != nil {
 			logger.Warning("unable to read maintenance setting:", err)
 		}
-		sbd["maintenance"] = maintenance
+		sbd["maintenance"] = maintenance && service.EmbeddedEnabled()
 	}
 	jsonObj(c, result, nil)
 }

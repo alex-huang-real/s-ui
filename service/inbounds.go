@@ -127,14 +127,14 @@ func (s *InboundService) Save(tx *gorm.DB, act string, data json.RawMessage, ini
 			}
 		}
 
-		if corePtr.IsRunning() {
+		if localRunning() {
 			if act == "edit" {
 				err = corePtr.RemoveInbound(oldTag)
 				if err != nil && err != os.ErrInvalid {
 					return err
 				}
 				// Removing the listener leaves accepted connections open
-				if box := corePtr.GetInstance(); box != nil && !inbound.Enable {
+				if box := localBox(); box != nil && !inbound.Enable {
 					box.SessionTracker().CloseByInbound(oldTag)
 				}
 			}
@@ -195,7 +195,7 @@ func (s *InboundService) Save(tx *gorm.DB, act string, data json.RawMessage, ini
 		if err != nil {
 			return err
 		}
-		if corePtr.IsRunning() {
+		if localRunning() {
 			err = corePtr.RemoveInbound(tag)
 			if err != nil && err != os.ErrInvalid {
 				return err
@@ -390,7 +390,7 @@ func (s *InboundService) UpdateInboundsUsers(tx *gorm.DB, ids []uint) error {
 	// Held for the whole loop below, which interleaves DB queries with core
 	// calls. Re-reading the instance after each query would let a restart
 	// swap the box mid-loop; a nil here just means the core is down.
-	box := corePtr.GetInstance()
+	box := localBox()
 	if box == nil {
 		return nil
 	}
@@ -441,7 +441,7 @@ func (s *InboundService) UpdateInboundsUsers(tx *gorm.DB, ids []uint) error {
 }
 
 func (s *InboundService) RestartInbounds(tx *gorm.DB, ids []uint) error {
-	box := corePtr.GetInstance()
+	box := localBox()
 	if box == nil {
 		return nil
 	}

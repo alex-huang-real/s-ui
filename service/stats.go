@@ -35,11 +35,11 @@ var (
 type StatsService struct {
 }
 
-func (s *StatsService) SaveStats(enableTraffic bool, bucketSeconds int64) error {
-	if corePtr == nil || !corePtr.IsRunning() {
+func (s *StatsService) SaveStats(enableTraffic bool, bucketSeconds int64) (err error) {
+	if !localRunning() {
 		return nil
 	}
-	box := corePtr.GetInstance()
+	box := localBox()
 	if box == nil {
 		return nil
 	}
@@ -64,7 +64,6 @@ func (s *StatsService) SaveStats(enableTraffic bool, bucketSeconds int64) error 
 		return nil
 	}
 
-	var err error
 	db := database.GetDB()
 	tx := db.Begin()
 	defer func() {
@@ -263,10 +262,10 @@ func (s *StatsService) GetOnlines() (onlines, error) {
 // GetSessions lists the live routed connections, narrowed to one user, inbound
 // or outbound. Sorted newest first so the panel shows fresh connections on top.
 func (s *StatsService) GetSessions(resource string, tag string) ([]core.SessionInfo, error) {
-	if corePtr == nil || !corePtr.IsRunning() {
+	if !localRunning() {
 		return []core.SessionInfo{}, nil
 	}
-	box := corePtr.GetInstance()
+	box := localBox()
 	if box == nil {
 		return []core.SessionInfo{}, nil
 	}
@@ -310,10 +309,10 @@ func (s *StatsService) CloseUserSessions(user string) error {
 	if user == "" {
 		return common.NewError("empty user name")
 	}
-	if corePtr == nil || !corePtr.IsRunning() {
+	if !localRunning() {
 		return common.NewError("core is not running")
 	}
-	box := corePtr.GetInstance()
+	box := localBox()
 	if box == nil {
 		return common.NewError("core is not running")
 	}

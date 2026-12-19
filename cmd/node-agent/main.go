@@ -4,6 +4,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -21,6 +23,7 @@ import (
 	"time"
 
 	"github.com/alireza0/s-ui/internal/fleet"
+	"github.com/alireza0/s-ui/internal/ownership"
 )
 
 type runtime interface {
@@ -90,6 +93,7 @@ func (p *process) stop() error {
 }
 
 type agent struct {
+	local                           *localOwner
 	mon                             *monitor
 	dir, cert, key, endpoint, token string
 	runtime                         runtime
@@ -146,6 +150,12 @@ func (a *agent) activate(data []byte, empty bool) error {
 			return errors.New("validation failed")
 		}
 	}
+	// Drain after validation, immediately before replacing the serving process.
+	if a.local != nil && a.local.proc.healthy() {
+		if err = a.sampleLocal(); err != nil {
+			return err
+		}
+	}
 	if err = a.runtime.stop(); err != nil {
 		return rollbackFailed
 	}
@@ -169,6 +179,7 @@ func (a *agent) activate(data []byte, empty bool) error {
 }
 
 func (a *agent) sync(ctx context.Context) error {
+	a.report.Protocol = fleet.ProtocolVersion
 	payload, _ := json.Marshal(a.report)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.endpoint, bytes.NewReader(payload))
 	if err != nil {
@@ -187,6 +198,15 @@ func (a *agent) sync(ctx context.Context) error {
 	var reply fleet.Response
 	if err = json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&reply); err != nil {
 		return errors.New("invalid response")
+	}
+	if reply.Protocol != 0 && reply.Protocol != fleet.ProtocolVersion {
+		return errors.New("unsupported panel protocol")
+	}
+	if a.local != nil {
+		return a.acceptLocal(reply)
+	}
+	if reply.Epoch != "" || reply.Local != nil {
+		return errors.New("unexpected local configuration")
 	}
 	if reply.Config == nil {
 		if reply.Revision == "" || reply.Revision != a.report.Applied {
@@ -215,6 +235,8 @@ func main() {
 	flag.StringVar(&a.mon.name, "cert-name", "", "expected HY2 certificate hostname")
 	flag.StringVar(&a.mon.probe, "probe", "", "optional operator-selected HTTPS health URL")
 	var bin, tokenFile string
+	handoff := flag.Bool("handoff", false, "use protected same-host bundle and dedicated state directory")
+	panelCA := flag.String("panel-ca", "", "trusted panel CA PEM")
 	flag.StringVar(&a.dir, "state", "/var/lib/s-ui-agent", "private state directory")
 	flag.StringVar(&a.endpoint, "panel", "", "HTTPS URL ending in /agent/sync")
 	flag.StringVar(&bin, "bin", "/usr/local/bin/sing-box", "sing-box binary")
@@ -226,30 +248,86 @@ func main() {
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || !strings.HasSuffix(u.Path, "/agent/sync") {
 		log.Fatal("invalid HTTPS panel URL")
 	}
-	secret, err := os.ReadFile(tokenFile)
-	if err != nil {
-		log.Fatal(err)
-	}
-	a.token = strings.TrimSpace(string(secret))
-	if len(a.token) != 43 {
-		log.Fatal("invalid token")
-	}
+
 	if !filepath.IsAbs(a.dir) || !filepath.IsAbs(bin) {
 		log.Fatal("absolute paths required")
 	}
-	if err = os.MkdirAll(a.dir, 0700); err != nil {
+	if err := os.MkdirAll(a.dir, 0700); err != nil {
 		log.Fatal(err)
+	}
+	release, err := ownership.Acquire(os.Getenv("SUI_RUNTIME_LOCK"))
+	if err != nil {
+		log.Fatal("agent runtime ownership: ", err)
+	}
+	defer release()
+	proc := &process{bin: bin}
+	if *handoff {
+		var b fleet.LocalBundle
+		if err = fleet.ReadState(a.dir, "bundle.json", &b); err != nil {
+			log.Fatal(err)
+		}
+		if b.Lock == "" || b.Lock != os.Getenv("SUI_RUNTIME_LOCK") || b.Epoch == "" {
+			log.Fatal("invalid handoff lock or epoch")
+		}
+		if _, e := os.Stat(filepath.Join(a.dir, "sealed.json")); !os.IsNotExist(e) {
+			log.Fatal("handoff sealed or unreadable")
+		}
+		if _, err = os.Stat(filepath.Join(a.dir, "usage.json")); err != nil {
+			log.Fatal("missing handoff ledger")
+		}
+		a.local = &localOwner{bundle: b, proc: proc}
+		a.token = b.Token
+	} else {
+		if _, e := os.Stat(filepath.Join(a.dir, "bundle.json")); !os.IsNotExist(e) {
+			log.Fatal("use a separate state directory for a local handoff")
+		}
+		secret, err := os.ReadFile(tokenFile)
+		if err != nil {
+			log.Fatal(err)
+		}
+		a.token = strings.TrimSpace(string(secret))
+	}
+	if len(a.token) != 43 {
+		log.Fatal("invalid token")
 	}
 	a.mon.totals, err = readUsage(a.dir)
 	if err != nil {
 		log.Fatal(err)
 	}
-	proc := &process{bin: bin}
+	a.mon.health.Capabilities = inspectKernel(bin, a.cert != "" && a.key != "" && a.mon.name != "")
 	a.runtime = proc
 	a.http = &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	defer a.runtime.stop()
+	if *panelCA != "" {
+		pem, err := os.ReadFile(*panelCA)
+		if err != nil {
+			log.Fatal(err)
+		}
+		roots := x509.NewCertPool()
+		if !roots.AppendCertsFromPEM(pem) {
+			log.Fatal("invalid panel CA")
+		}
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
+		a.http.Transport = transport
+	}
+	if *handoff {
+		if err := a.runLocal(ctx); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	defer func() {
+		// Persist the tail locally even if the panel is offline. Its next
+		// successful poll will deduplicate the cumulative sample.
+		if proc.healthy() {
+			if err := a.mon.collect(context.Background(), a.dir, proc.cmd.Process.Pid, statsAddr); err != nil {
+				log.Print("final traffic sample failed: ", err)
+			}
+		}
+		_ = a.runtime.stop()
+	}()
 	for {
 		if _, err = os.Stat(a.active()); err == nil && !a.runtime.healthy() {
 			a.report.Applied = ""

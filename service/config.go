@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"gorm.io/gorm"
 	"strconv"
 	"sync"
 	"time"
@@ -18,7 +19,7 @@ var (
 	corePtr    *core.Core
 
 	// Serialises whole start/stop/restart/maintenance sequences, not just a
-	// flag: corePtr.IsRunning() is false for the seconds a start takes.
+	// flag: localRunning() is false for the seconds a start takes.
 	// Outer lock; core.Core.mu is the inner one.
 	lifecycleMu sync.Mutex
 
@@ -63,9 +64,8 @@ type SingBoxConfig struct {
 	Experimental      json.RawMessage   `json:"experimental"`
 }
 
-func NewConfigService(core *core.Core) *ConfigService {
-	corePtr = core
-	return &ConfigService{}
+func NewConfigService(c *core.Core) *ConfigService {
+	return InitRuntime("legacy", c)
 }
 
 func (s *ConfigService) GetConfig(data string) (*[]byte, error) {
@@ -76,25 +76,29 @@ func (s *ConfigService) GetConfig(data string) (*[]byte, error) {
 			return nil, err
 		}
 	}
+	return s.configIn(database.GetDB(), data)
+}
+func (s *ConfigService) configIn(db *gorm.DB, data string) (*[]byte, error) {
+	var err error
 	singboxConfig := SingBoxConfig{}
 	err = json.Unmarshal([]byte(data), &singboxConfig)
 	if err != nil {
 		return nil, err
 	}
 
-	singboxConfig.Inbounds, err = s.InboundService.GetAllConfig(database.GetDB())
+	singboxConfig.Inbounds, err = s.InboundService.GetAllConfig(db)
 	if err != nil {
 		return nil, err
 	}
-	singboxConfig.Outbounds, err = s.OutboundService.GetAllConfig(database.GetDB())
+	singboxConfig.Outbounds, err = s.OutboundService.GetAllConfig(db)
 	if err != nil {
 		return nil, err
 	}
-	singboxConfig.Services, err = s.ServicesService.GetAllConfig(database.GetDB())
+	singboxConfig.Services, err = s.ServicesService.GetAllConfig(db)
 	if err != nil {
 		return nil, err
 	}
-	singboxConfig.Endpoints, err = s.EndpointService.GetAllConfig(database.GetDB())
+	singboxConfig.Endpoints, err = s.EndpointService.GetAllConfig(db)
 	if err != nil {
 		return nil, err
 	}
@@ -238,10 +242,10 @@ func (s *ConfigService) StartCore() error {
 func (s *ConfigService) startCoreLocked(bypassCooldown bool) error {
 	// Re-checked under the lock: maintenance can be switched on while this
 	// goroutine was waiting.
-	if s.inMaintenance() {
+	if corePtr == nil || s.inMaintenance() {
 		return nil
 	}
-	if corePtr.IsRunning() {
+	if localRunning() {
 		return nil
 	}
 	if !bypassCooldown && coolingDown() {
@@ -254,6 +258,7 @@ func (s *ConfigService) startCoreLocked(bypassCooldown bool) error {
 	if err != nil {
 		return err
 	}
+	checkShadow(*rawConfig)
 	if err = corePtr.Start(*rawConfig); err != nil {
 		failMu.Lock()
 		lastStartFailTime = time.Now()
@@ -281,11 +286,17 @@ func coolingDown() bool {
 // bailing out like StartCore, so an operator action cannot report success with
 // the core left down.
 func (s *ConfigService) RestartCore() error {
+	if !EmbeddedEnabled() {
+		return ErrNoLocalCore
+	}
 	lifecycleMu.Lock()
 	defer lifecycleMu.Unlock()
 
 	if s.inMaintenance() {
 		return common.NewError("core is stopped for maintenance")
+	}
+	if corePtr == nil {
+		return common.NewError("core not initialized")
 	}
 	if err := s.stopCoreLocked(); err != nil {
 		return err
@@ -299,13 +310,13 @@ func (s *ConfigService) restartCoreWithConfig(config json.RawMessage) error {
 	}
 	defer lifecycleMu.Unlock()
 
-	if s.inMaintenance() {
+	if corePtr == nil || s.inMaintenance() {
 		// The config is saved either way; it takes effect when the core is
 		// started again.
 		return nil
 	}
 
-	if corePtr.IsRunning() {
+	if localRunning() {
 		if err := corePtr.Stop(); err != nil {
 			logger.Error("restart sing-box err (stop):", err.Error())
 			return err
@@ -316,6 +327,7 @@ func (s *ConfigService) restartCoreWithConfig(config json.RawMessage) error {
 		logger.Error("restart sing-box err (get config):", err.Error())
 		return err
 	}
+	checkShadow(*rawConfig)
 	if err := corePtr.Start(*rawConfig); err != nil {
 		logger.Error("restart sing-box err (start):", err.Error())
 		return err
@@ -329,6 +341,9 @@ func (s *ConfigService) restartCoreWithConfig(config json.RawMessage) error {
 // blocking lock means an in-flight start has finished before we look at
 // IsRunning().
 func (s *ConfigService) SetMaintenance(enabled bool) error {
+	if corePtr == nil {
+		return ErrNoLocalCore
+	}
 	lifecycleMu.Lock()
 	defer lifecycleMu.Unlock()
 
@@ -336,7 +351,7 @@ func (s *ConfigService) SetMaintenance(enabled bool) error {
 		return err
 	}
 	if enabled {
-		if !corePtr.IsRunning() {
+		if !localRunning() {
 			return nil
 		}
 		logger.Warning("maintenance mode on: stopping core, clients cannot connect until it is turned off")
@@ -354,6 +369,9 @@ func (s *ConfigService) StopCore() error {
 
 // stopCoreLocked stops the core. The caller must hold lifecycleMu.
 func (s *ConfigService) stopCoreLocked() error {
+	if corePtr == nil {
+		return nil
+	}
 	if err := corePtr.Stop(); err != nil {
 		return err
 	}
@@ -395,6 +413,9 @@ func (s *ConfigService) Save(obj string, act string, data json.RawMessage, initU
 			logger.Error("failed to commit config save: ", cErr)
 			return
 		}
+		if corePtr == nil {
+			return
+		}
 		if restartWith != nil {
 			// Detached: a restart takes seconds and this is an HTTP handler.
 			// The recover is required -- a panic here is outside gin's reach.
@@ -409,11 +430,22 @@ func (s *ConfigService) Save(obj string, act string, data json.RawMessage, initU
 			return
 		}
 		// Try to start core if it is not running
-		if !corePtr.IsRunning() {
+		if !localRunning() {
 			s.StartCore()
 		}
 	}()
 
+	var active bool
+	if !EmbeddedEnabled() {
+		active, err = HandoffOpen(tx)
+		if err != nil {
+			return nil, err
+		}
+		if active && obj != "clients" && obj != "settings" {
+			err = common.NewError("local template locked during handoff")
+			return nil, err
+		}
+	}
 	switch obj {
 	case "clients":
 		var inboundIds []uint
@@ -465,6 +497,16 @@ func (s *ConfigService) Save(obj string, act string, data json.RawMessage, initU
 		return nil, err
 	}
 
+	if active {
+		var h LocalHandoff
+		if err = tx.Where("closed = ?", false).First(&h).Error; err != nil {
+			return nil, err
+		}
+		_, _, err = h.checkedSnapshot(tx)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if obj == "clients" {
 		data, err = stripSubscriptionToken(act, data)
 		if err != nil {

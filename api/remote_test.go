@@ -19,6 +19,20 @@ import (
 )
 
 func TestRemoteLifecycle(t *testing.T) {
+	for _, mode := range []string{"legacy", "controller"} {
+		t.Run(mode, func(t *testing.T) {
+			var embedded *core.Core
+			if mode == "legacy" {
+				embedded = core.NewCore()
+			}
+			service.InitRuntime(mode, embedded)
+			defer service.InitRuntime("legacy", nil)
+			testRemoteLifecycle(t)
+		})
+	}
+}
+
+func testRemoteLifecycle(t *testing.T) {
 	e := loginEngine(t)
 	sub.NewSubHandler(e.Group("/sub"))
 	e.POST("/agent/sync", AgentSync)
@@ -108,7 +122,17 @@ func TestRemoteLifecycle(t *testing.T) {
 		}
 		return reply
 	}
+	if r := request("/agent/sync", `{"Protocol":99}`, token); r.Code != 400 {
+		t.Fatalf("unknown protocol: %d", r.Code)
+	}
 	want := sync(fleet.Report{})
+	if want.Protocol != 0 {
+		t.Fatal("legacy report must retain legacy response")
+	}
+	current := sync(fleet.Report{Protocol: fleet.ProtocolVersion})
+	if current.Protocol != fleet.ProtocolVersion || current.Revision != want.Revision {
+		t.Fatal("negotiation changed the deployed revision")
+	}
 	if want.Config == nil || len(want.Config.VLESS) != 1 || len(want.Config.HY2) != 1 {
 		t.Fatal("unexpected assignments")
 	}
@@ -230,5 +254,68 @@ func TestRemoteLifecycle(t *testing.T) {
 	save(del)
 	if request("/agent/sync", "{}", token).Code != 401 {
 		t.Fatal("deleted node can poll")
+	}
+}
+
+// Two independent reporters, one shared quota. Neither node depends on
+// a local inbound, and losing an acknowledgement must not double-charge.
+func TestControllerMixedFleet(t *testing.T) {
+	service.InitRuntime("controller", nil)
+	defer service.InitRuntime("legacy", nil)
+	router := loginEngine(t)
+	router.POST("/agent/sync", AgentSync)
+	db := database.GetDB()
+	user := model.Client{Name: "test", Enable: true, Inbounds: json.RawMessage("[]"), Config: json.RawMessage("{}"), Links: json.RawMessage("[]"), Volume: 100}
+	if err := db.Create(&user).Error; err != nil {
+		t.Fatal(err)
+	}
+	tokens := []string{strings.Repeat("a", 43), strings.Repeat("b", 43)}
+	for i, name := range []string{"GTT", "NTT"} {
+		spec, _ := json.Marshal(service.NodeSpec{Name: name, Enabled: true, SNI: "example.org", Host: name + ".example.org", RealityPort: 443, HYPort: 443, RealityClients: []uint{user.Id}})
+		n := model.RemoteNode{Name: name, Seed: name, Spec: string(spec), Generation: 1, TokenHash: fleet.Hash([]byte(tokens[i]))}
+		if err := db.Create(&n).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	poll := func(i int, report fleet.Report) fleet.Response {
+		t.Helper()
+		raw, _ := json.Marshal(report)
+		req := httptest.NewRequest("POST", "/agent/sync", strings.NewReader(string(raw)))
+		req.Header.Set("Authorization", "Bearer "+tokens[i])
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		var reply fleet.Response
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &reply) != nil || reply.Protocol != report.Protocol {
+			t.Fatalf("node %d: %d", i, w.Code)
+		}
+		return reply
+	}
+	reports := []fleet.Report{{Protocol: 1, Health: &fleet.Health{Capabilities: &fleet.Capabilities{Agent: "test"}}}, {}}
+	for i := range reports {
+		reply := poll(i, reports[i])
+		if reply.Config == nil || len(reply.Config.VLESS) != 1 {
+			t.Fatal("missing remote grant")
+		}
+		reports[i].Applied = reply.Revision
+		reports[i].Usage = fleet.Usage{user.Id: {Up: int64(30 + 10*i)}}
+		if poll(i, reports[i]).Config != nil {
+			t.Fatal("unexpected redeploy")
+		}
+		poll(i, reports[i])
+	}
+	if reports[0].Applied == reports[1].Applied {
+		t.Fatal("nodes share a revision")
+	}
+	if err := db.First(&user, user.Id).Error; err != nil || user.Up != 70 {
+		t.Fatal("duplicate charge", err)
+	}
+	if err := service.WithRemoteLinks(&user); err != nil || strings.Count(string(user.Links), "vless://") != 2 {
+		t.Fatal("expected two confirmed links", err)
+	}
+	reports[0].Usage[user.Id] = fleet.Bytes{Up: 60}
+	for i := range reports {
+		if reply := poll(i, reports[i]); reply.Config == nil || !reply.Config.Empty() {
+			t.Fatal("quota was not enforced across both nodes")
+		}
 	}
 }

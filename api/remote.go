@@ -153,11 +153,28 @@ func AgentSync(c *gin.Context) {
 	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
 	var report fleet.Report
-	if c.ShouldBindJSON(&report) != nil {
+	if c.ShouldBindJSON(&report) != nil || report.Protocol < 0 || report.Protocol > fleet.ProtocolVersion {
 		c.Status(400)
 		return
 	}
-	var reply fleet.Response
+	if report.Epoch != "" {
+		if service.EmbeddedEnabled() || report.Protocol != fleet.ProtocolVersion {
+			c.Status(409)
+			return
+		}
+		reply, err := service.SyncLocal(database.GetDB(), token, report)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			c.Status(401)
+			return
+		}
+		if err != nil {
+			c.Status(409)
+			return
+		}
+		c.JSON(http.StatusOK, reply)
+		return
+	}
+	reply := fleet.Response{Protocol: report.Protocol}
 	err := database.GetDB().Transaction(func(db *gorm.DB) error {
 		var n model.RemoteNode
 		if err := db.Where("token_hash = ?", fleet.Hash([]byte(token))).First(&n).Error; err != nil {
