@@ -3,9 +3,9 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"runtime/debug"
+	"strconv"
 	"strings"
 
 	"github.com/alireza0/s-ui/core/sessiontracker"
@@ -125,10 +125,15 @@ func (m *monitor) recordSnapshot(dir string, generation int, snap sessiontracker
 				return errors.New("unmapped local counter")
 			}
 		} else {
-			var extra string
-			if n, err := fmt.Sscanf(name, "client-%d%s", &id, &extra); err != nil || n != 1 || id == 0 {
+			num, ok := strings.CutPrefix(name, "client-")
+			if !ok {
 				continue
 			}
+			parsed, err := strconv.ParseUint(num, 10, 64)
+			if err != nil || parsed == 0 || name != "client-"+strconv.FormatUint(parsed, 10) {
+				continue
+			}
+			id = uint(parsed)
 		}
 		v := sample[id]
 		v.Up += bytes.Up
