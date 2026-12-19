@@ -21,7 +21,7 @@ parser() (
 )
 tag=v1.6.10-multi-node.4
 [[ $(parser "$tag") == "all $tag" ]]
-[[ $(parser --role legacy "$tag") == "legacy $tag" ]]
+if parser --role legacy "$tag"; then exit 1; fi
 [[ $(parser --role agent "$tag") == "agent $tag" ]]
 [[ $(parser "$tag" --role all) == "all $tag" ]]
 if parser --role invalid "$tag" || parser latest; then exit 1; fi
@@ -48,8 +48,6 @@ systemctl(){
     esac
 }
 fetch(){ cp "$assets/${1##*/}" "$2"; }
-install_base(){ :; }
-prepare_services(){ echo legacy >> "$root/events"; }
 config_after_install(){ :; }
 s-ui(){ :; }
 run_install() (role=$1; install_s-ui "$tag")
@@ -66,11 +64,6 @@ tar czf s-ui-linux-amd64.tar.gz s-ui
 sha256sum *.tar.gz > SHA256SUMS
 fail_if_ok run_install all
 [[ ! -e $root/usr/local/s-ui ]]
-run_install legacy
-grep -qx legacy "$root/events"
-! grep -q SUI_MODE "$root/etc/systemd/system/s-ui.service" || exit 1
-mv "$root/usr/local/s-ui" "$root/legacy"
-mv "$root/etc/systemd/system/s-ui.service" "$root/legacy/unit"
 tar czf s-ui-agent-linux-amd64.tar.gz s-ui-agent
 sha256sum *.tar.gz > SHA256SUMS
 bin=$root/usr/local/bin/s-ui-agent
@@ -90,11 +83,10 @@ run_install agent
 run_install all
 run_install controller
 grep -qx Environment=SUI_MODE=controller "$root/etc/systemd/system/s-ui.service"
-cp "$root/legacy/unit" "$root/etc/systemd/system/s-ui.service"
+cp "$root/etc/systemd/system/s-ui.service" "$sandbox/saved.service"
 run_install controller
-cmp "$root/legacy/unit" "$root/etc/systemd/system/s-ui.service"
+cmp "$sandbox/saved.service" "$root/etc/systemd/system/s-ui.service"
 [[ -x $bin && ! -f $root/etc/s-ui-agent/agent.env ]]
-[[ $(grep -c '^legacy$' "$root/events") == 1 ]]
 echo custom > "$root/etc/systemd/system/s-ui-agent.service"
 echo existing > "$root/etc/s-ui-agent/agent.env"
 printf '#!/bin/bash\necho previous\n' > "$bin"

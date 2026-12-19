@@ -52,7 +52,7 @@ svc_restart() { if [[ "${init_system}" == "openrc" ]]; then rc-service "$1" rest
 svc_status()  { if [[ "${init_system}" == "openrc" ]]; then rc-service "$1" status; else systemctl status "$1" -l; fi; }
 svc_enable()  { if [[ "${init_system}" == "openrc" ]]; then rc-update add "$1" default; else systemctl enable "$1"; fi; }
 svc_disable() { if [[ "${init_system}" == "openrc" ]]; then rc-update del "$1" default; else systemctl disable "$1"; fi; }
-svc_log()     { if [[ "${init_system}" == "openrc" ]]; then tail -n 200 -f /var/log/s-ui.log; else journalctl -u "$1".service -e --no-pager -f; fi; }
+svc_log()     { if [[ "${init_system}" == "openrc" ]]; then tail -n 200 -f "/var/log/${1}.log"; else journalctl -u "$1".service -e --no-pager -f; fi; }
 
 confirm() {
     if [[ $# > 1 ]]; then
@@ -963,10 +963,18 @@ generate_self_signed_cert() {
 
 # Role commands never start an old core by implicitly reverting a database.
 role_stopped() {
-    local state
-    state=$(systemctl show "$1.service" -p ActiveState --value) || return 1
+    local name=$1 state
+    if [[ $init_system == openrc ]]; then
+        [[ -e /etc/init.d/$name ]] || return 0
+        if rc-service "$name" status >/dev/null 2>&1; then
+            echo "Drain and stop $name first." >&2
+            return 1
+        fi
+        return 0
+    fi
+    state=$(systemctl show "$name.service" -p ActiveState --value) || return 1
     [[ $state == inactive || $state == failed ]] || {
-        echo "Drain and stop $1 first." >&2
+        echo "Drain and stop $name first." >&2
         return 1
     }
 }
@@ -1017,10 +1025,6 @@ role_command() {
         sing-box) unit=s-ui-agent; bin=/usr/local/bin/sing-box ;;
         *) return 2 ;;
     esac
-    if [[ $init_system != systemd ]]; then
-        echo "Use the original panel commands on OpenRC." >&2
-        return 1
-    fi
     case "$action" in
         version)
             if [[ $role == sing-box ]]; then "$bin" version; else "$bin" -v; fi ;;
@@ -1224,7 +1228,7 @@ if [[ $# > 0 ]]; then
         check_install 0 && restart s-ui 0
         ;;
     "status")
-        if [[ -x /usr/local/bin/s-ui-agent && $init_system == systemd ]]; then
+        if [[ -x /usr/local/bin/s-ui-agent ]]; then
             rc=0
             if [[ -x /usr/local/s-ui/sui ]]; then svc_status s-ui || rc=$?; fi
             svc_status s-ui-agent || rc=$?

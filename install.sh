@@ -13,17 +13,15 @@ readonly bundled_release=''
 if [[ $# == 2 && $1 == --role && -n $bundled_release ]]; then set -- "$bundled_release" "$@"; fi
 # Default to installing both controller and local agent on systemd hosts.
 role=all
-role_explicit=0
 case $# in
     1) release_tag=$1 ;;
     3)
-        role_explicit=1
         if [[ $1 == --role ]]; then role=$2; release_tag=$3
         elif [[ $2 == --role ]]; then role=$3; release_tag=$1
         else exit 2; fi ;;
-    *) echo "Usage: install.sh TAG [--role legacy|controller|agent|all]" >&2; exit 2 ;;
+    *) echo "Usage: install.sh TAG [--role controller|agent|all]" >&2; exit 2 ;;
 esac
-case $role in legacy|controller|agent|all) ;; *) echo "Unknown role: $role" >&2; exit 2 ;; esac
+case $role in controller|agent|all) ;; *) echo "Unknown role: $role" >&2; exit 2 ;; esac
 if ! [[ "$release_tag" =~ $SUI_RELEASE_TAG_PATTERN ]]; then
     printf 'Pass a published custom release tag from %s, for example v1.6.10-multi-node.1.\n' "$SUI_RELEASE_REPOSITORY" >&2
     exit 1
@@ -391,12 +389,28 @@ install_base() {
     esac
 }
 
-# Write an OpenRC service definition (Alpine and other OpenRC systems).
+# Write OpenRC service definitions (Alpine and other OpenRC systems).
 install_openrc_service() {
-    cat >/etc/init.d/s-ui <<'EOF'
+    local sock_env="" sock_post=""
+    if [[ $role == all ]]; then
+        sock_env='export SUI_AGENT_SOCKET=/run/s-ui/agent.sock'
+        sock_post='start_post() {
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+        if [ -S /run/s-ui/agent.sock ]; then
+            chgrp s-ui-agent /run/s-ui /run/s-ui/agent.sock 2>/dev/null || true
+            return 0
+        fi
+        sleep 0.2
+    done
+    return 0
+}'
+    fi
+    cat >/etc/init.d/s-ui <<EOF
 #!/sbin/openrc-run
 
 description="s-ui Service"
+export SUI_MODE=controller
+${sock_env}
 command="/usr/local/s-ui/sui"
 command_background=true
 directory="/usr/local/s-ui"
@@ -411,8 +425,50 @@ depend() {
     use net dns logger firewall
     after net firewall
 }
+
+start_pre() {
+    checkpath --directory --mode 0750 /run/s-ui
+    chgrp s-ui-agent /run/s-ui 2>/dev/null || true
+}
+
+${sock_post}
 EOF
     chmod +x /etc/init.d/s-ui
+}
+
+install_openrc_agent_service() {
+    cat >/etc/init.d/s-ui-agent <<'EOF'
+#!/sbin/openrc-run
+
+description="s-ui sing-box agent"
+if [ -f /etc/s-ui-agent/agent.env ]; then
+    set -a
+    . /etc/s-ui-agent/agent.env
+    set +a
+fi
+command="/usr/local/bin/s-ui-agent"
+command_args="${AGENT_ARGS:-}"
+command_user="s-ui-agent:s-ui-agent"
+command_background=true
+directory="/var/lib/s-ui-agent"
+pidfile="/run/s-ui-agent.pid"
+output_log="/var/log/s-ui-agent.log"
+error_log="/var/log/s-ui-agent.log"
+respawn_delay=5
+supervisor=supervise-daemon
+rc_ulimit="-n 65536"
+
+depend() {
+    need localmount
+    use net dns logger firewall
+    after net firewall s-ui
+}
+
+start_pre() {
+    checkpath --directory --owner s-ui-agent:s-ui-agent --mode 0700 /var/lib/s-ui-agent
+}
+EOF
+    chmod +x /etc/init.d/s-ui-agent
 }
 
 config_after_install() {
@@ -583,16 +639,44 @@ install_atomic() {
     fi
 }
 
-agent_preflight() {
-    local state svc
-    for svc in s-ui-agent.service s-ui-node-agent.service; do
-        state=$(systemctl show "$svc" -p ActiveState --value) || return 1
-        [[ $state == inactive || $state == failed ]] || {
-            echo "Drain the node and stop $svc before replacing it." >&2
+service_stopped() {
+    local name=$1 state
+    if [[ $init_system == openrc ]]; then
+        [[ -e /etc/init.d/$name ]] || return 0
+        if rc-service "$name" status >/dev/null 2>&1; then
+            echo "Drain the node and stop $name first." >&2
             return 1
-        }
+        fi
+        return 0
+    fi
+    state=$(systemctl show "$name.service" -p ActiveState --value) || return 1
+    [[ $state == inactive || $state == failed ]] || {
+        echo "Drain the node and stop $name.service before replacing it." >&2
+        return 1
+    }
+}
+
+agent_preflight() {
+    local svc
+    for svc in s-ui-agent s-ui-node-agent; do
+        service_stopped "$svc" || return 1
     done
     [[ ! -L /usr/local/bin/s-ui-agent ]] || return 1
+}
+
+ensure_agent_user() {
+    id s-ui-agent >/dev/null 2>&1 && return 0
+    local shell
+    shell=$(command -v nologin) || shell=/sbin/nologin
+    if command -v useradd >/dev/null 2>&1; then
+        useradd --system --user-group --home-dir /var/lib/s-ui-agent --shell "$shell" s-ui-agent || return 1
+    elif command -v adduser >/dev/null 2>&1 && command -v addgroup >/dev/null 2>&1; then
+        addgroup -S s-ui-agent || return 1
+        adduser -S -D -H -h /var/lib/s-ui-agent -s "$shell" -G s-ui-agent s-ui-agent || return 1
+    else
+        echo "Neither useradd nor adduser found to create s-ui-agent user." >&2
+        return 1
+    fi
 }
 
 install_agent() {
@@ -600,14 +684,15 @@ install_agent() {
     local old_bin=/usr/local/bin/s-ui-node-agent old_unit=/etc/systemd/system/s-ui-node-agent.service
     local old_enabled='' migrated=0
     agent_preflight || return 1
-    if ! id s-ui-agent >/dev/null 2>&1; then
-        local shell
-        shell=$(command -v nologin) || return 1
-        useradd --system --user-group --home-dir /var/lib/s-ui-agent --shell "$shell" s-ui-agent || return 1
-    fi
+    ensure_agent_user || return 1
     mkdir -p /usr/local/bin /etc/s-ui-agent || return 1
     install_atomic s-ui-agent/agent.env.example /etc/s-ui-agent/agent.env.example 0644 || return 1
-    if [[ ! -e $unit && ! -L $unit ]] && ! systemctl cat s-ui-agent.service >/dev/null 2>&1; then
+    if [[ $init_system == openrc ]]; then
+        install -d -m 0700 -o s-ui-agent -g s-ui-agent /var/lib/s-ui-agent || return 1
+        if [[ ! -e /etc/init.d/s-ui-agent && ! -L /etc/init.d/s-ui-agent ]]; then
+            install_openrc_agent_service || return 1
+        fi
+    elif [[ ! -e $unit && ! -L $unit ]] && ! systemctl cat s-ui-agent.service >/dev/null 2>&1; then
         install_atomic s-ui-agent/s-ui-agent.service "$unit" 0644 || return 1
         systemctl daemon-reload || return 1
     fi
@@ -624,7 +709,19 @@ install_agent() {
         rm -f -- "$old_bin" || return 1
         migrated=1
     fi
-    if [[ -e $old_unit || -L $old_unit ]]; then
+    if [[ $init_system == openrc ]]; then
+        if [[ -e /etc/init.d/s-ui-node-agent || -L /etc/init.d/s-ui-node-agent ]]; then
+            if rc-update show default 2>/dev/null | grep -qw s-ui-node-agent; then
+                old_enabled=enabled
+            fi
+            rc-update del s-ui-node-agent default >/dev/null 2>&1 || true
+            mv -f /etc/init.d/s-ui-node-agent /etc/init.d/s-ui-node-agent.bak || return 1
+            if [[ $old_enabled == enabled ]]; then
+                rc-update add s-ui-agent default >/dev/null 2>&1 || true
+            fi
+            migrated=1
+        fi
+    elif [[ -e $old_unit || -L $old_unit ]]; then
         old_enabled=$(systemctl is-enabled s-ui-node-agent.service 2>/dev/null || true)
         systemctl disable s-ui-node-agent.service >/dev/null 2>&1 || true
         mv -f "$old_unit" "$old_unit.bak" || return 1
@@ -638,24 +735,15 @@ install_agent() {
         chgrp s-ui-agent /run/s-ui /run/s-ui/agent.sock 2>/dev/null || true
     fi
     if [[ $migrated == 1 ]]; then
-        echo "Migrated legacy s-ui-node-agent to s-ui-agent. Old unit saved as $old_unit.bak; previous binary saved as $bin.previous."
+        echo "Migrated legacy s-ui-node-agent to s-ui-agent. Previous binary saved as $bin.previous."
     fi
     echo "Agent $tag installed, stopped. Verify unit, agent.env (same-host: -panel-socket /run/s-ui/agent.sock), token or handoff and certificates. Only external mode needs a separate sing-box."
 }
 
 install_s-ui() {
     local tag=$1 arch_name archive_name archive sums base
-    if [[ ${role_explicit:-0} == 0 && $role == all && $init_system != systemd ]]; then
-        role=legacy
-    fi
-    if [[ $role != legacy && $init_system != systemd ]]; then
-        echo "Role installation requires systemd. Use the positional tag for legacy OpenRC." >&2
-        return 1
-    fi
-    if [[ $role != legacy ]]; then
-        command -v flock >/dev/null || return 1
-        exec 8>/run/s-ui-roles.lock && flock -n 8 || return 1
-    fi
+    command -v flock >/dev/null || return 1
+    exec 8>/run/s-ui-roles.lock && flock -n 8 || return 1
     arch_name=$(arch) || exit 1
     archive_name="s-ui-linux-$arch_name.tar.gz"
     echo "arch: $arch_name"
@@ -709,8 +797,8 @@ install_s-ui() {
         exit 1
     fi
 
-    if [[ $role != legacy ]] && ! grep -q '^role_command()' s-ui/s-ui.sh; then
-        echo "This historical panel only supports the legacy installer." >&2
+    if ! grep -q '^role_command()' s-ui/s-ui.sh; then
+        echo "This historical panel is not supported by this installer." >&2
         return 1
     fi
     if [[ $role == all ]]; then
@@ -724,7 +812,12 @@ install_s-ui() {
         return 0
     fi
 
-    if [[ $role != legacy ]]; then
+    if [[ $init_system == openrc ]]; then
+        if [[ -e /etc/init.d/s-ui ]]; then
+            echo "Existing custom service found. Refusing a fresh panel install." >&2
+            return 1
+        fi
+    else
         if systemctl cat s-ui.service >/dev/null 2>&1 || [[ -e /etc/systemd/system/s-ui.service ]]; then
             echo "Existing custom service found. Refusing a fresh panel install." >&2
             return 1
@@ -739,7 +832,6 @@ install_s-ui() {
             grep -qx 'Environment=SUI_AGENT_SOCKET=/run/s-ui/agent.sock' s-ui/s-ui.service || return 1
         fi
     fi
-    if [[ $role == legacy ]]; then install_base || exit 1; fi
 
     if ! cp -rf s-ui /usr/local/; then
         echo -e "${red}$(t extract_fail)${plain}"
@@ -747,22 +839,17 @@ install_s-ui() {
         exit 1
     fi
     cp s-ui/s-ui.sh /usr/bin/s-ui || exit 1
-    if [[ "${init_system}" == "systemd" ]]; then
+    if [[ $init_system == systemd ]]; then
         cp -f s-ui/*.service /etc/systemd/system/ || exit 1
     fi
 
     config_after_install || exit 1
-    if [[ $role == legacy ]]; then
-        prepare_services || exit 1
-    else
-        systemctl daemon-reload || exit 1
-    fi
-
-    if [[ "${init_system}" == "openrc" ]]; then
-        install_openrc_service
+    if [[ $init_system == openrc ]]; then
+        install_openrc_service || exit 1
         rc-update add s-ui default || exit 1
         rc-service s-ui restart || exit 1
     else
+        systemctl daemon-reload || exit 1
         systemctl enable s-ui --now || exit 1
     fi
 
