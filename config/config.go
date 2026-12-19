@@ -73,3 +73,9 @@ func GetDBFolderPath() string {
 func GetDBPath() string {
 	return fmt.Sprintf("%s/%s.db", GetDBFolderPath(), GetName())
 }
+
+// GetAgentSocketPath returns an optional Unix domain socket path for same-host
+// node-agent synchronization (configured via SUI_AGENT_SOCKET).
+func GetAgentSocketPath() string {
+	return strings.TrimSpace(os.Getenv("SUI_AGENT_SOCKET"))
+}

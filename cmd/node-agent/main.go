@@ -1,4 +1,4 @@
-// node-agent polls one panel over HTTPS and manages one sing-box runtime.
+// node-agent polls one panel over HTTPS or a local Unix socket and manages one sing-box runtime.
 package main
 
 import (
@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -233,6 +234,53 @@ func (a *agent) sync(ctx context.Context) error {
 	return nil
 }
 
+func newPanelClient(panelURL, panelSocket, panelCA string) (string, *http.Client, error) {
+	client := &http.Client{
+		Timeout:       20 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	if panelSocket != "" {
+		if panelCA != "" {
+			return "", nil, errors.New("-panel-ca cannot be used with -panel-socket")
+		}
+		if !filepath.IsAbs(panelSocket) {
+			return "", nil, errors.New("absolute -panel-socket path required")
+		}
+		if panelURL == "" {
+			panelURL = "http://unix/agent/sync"
+		}
+		u, err := url.Parse(panelURL)
+		if err != nil || u.Scheme != "http" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || !strings.HasSuffix(u.Path, "/agent/sync") {
+			return "", nil, errors.New("invalid HTTP panel URL for -panel-socket")
+		}
+		dialer := &net.Dialer{Timeout: 10 * time.Second}
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return dialer.DialContext(ctx, "unix", panelSocket)
+		}
+		client.Transport = transport
+		return panelURL, client, nil
+	}
+	u, err := url.Parse(panelURL)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || !strings.HasSuffix(u.Path, "/agent/sync") {
+		return "", nil, errors.New("invalid HTTPS panel URL")
+	}
+	if panelCA != "" {
+		pem, err := os.ReadFile(panelCA)
+		if err != nil {
+			return "", nil, err
+		}
+		roots := x509.NewCertPool()
+		if !roots.AppendCertsFromPEM(pem) {
+			return "", nil, errors.New("invalid panel CA")
+		}
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
+		client.Transport = transport
+	}
+	return panelURL, client, nil
+}
+
 func main() {
 	version := flag.Bool("v", false, "print agent and release versions")
 	var a agent
@@ -243,8 +291,9 @@ func main() {
 	var bin, tokenFile string
 	handoff := flag.Bool("handoff", false, "use protected same-host bundle and dedicated state directory")
 	panelCA := flag.String("panel-ca", "", "trusted panel CA PEM")
+	panelSocket := flag.String("panel-socket", "", "optional local Unix domain socket path for /agent/sync")
 	flag.StringVar(&a.dir, "state", "/var/lib/s-ui-agent", "private state directory")
-	flag.StringVar(&a.endpoint, "panel", "", "HTTPS URL ending in /agent/sync")
+	flag.StringVar(&a.endpoint, "panel", "", "HTTPS URL ending in /agent/sync (or http://... when using -panel-socket)")
 	flag.StringVar(&bin, "bin", "/usr/local/bin/sing-box", "sing-box binary")
 	flag.StringVar(&a.cert, "cert", "", "local HY2 full chain")
 	flag.StringVar(&a.key, "key", "", "local HY2 private key")
@@ -258,10 +307,12 @@ func main() {
 		}
 		return
 	}
-	u, err := url.Parse(a.endpoint)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || !strings.HasSuffix(u.Path, "/agent/sync") {
-		log.Fatal("invalid HTTPS panel URL")
+	endpoint, client, err := newPanelClient(a.endpoint, *panelSocket, *panelCA)
+	if err != nil {
+		log.Fatal(err)
 	}
+	a.endpoint = endpoint
+	a.http = client
 
 	if !filepath.IsAbs(a.dir) || !filepath.IsAbs(bin) {
 		log.Fatal("absolute paths required")
@@ -323,22 +374,8 @@ func main() {
 		a.mon.health.Capabilities = inspectKernel(bin, localCert)
 	}
 	a.runtime = proc
-	a.http = &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	if *panelCA != "" {
-		pem, err := os.ReadFile(*panelCA)
-		if err != nil {
-			log.Fatal(err)
-		}
-		roots := x509.NewCertPool()
-		if !roots.AppendCertsFromPEM(pem) {
-			log.Fatal("invalid panel CA")
-		}
-		transport := http.DefaultTransport.(*http.Transport).Clone()
-		transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
-		a.http.Transport = transport
-	}
 	if *handoff {
 		if err := a.runLocal(ctx); err != nil {
 			log.Fatal(err)

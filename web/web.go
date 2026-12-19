@@ -39,11 +39,14 @@ var trustedProxies = []string{
 }
 
 type Server struct {
-	httpServer     *http.Server
-	listener       net.Listener
-	ctx            context.Context
-	cancel         context.CancelFunc
-	settingService service.SettingService
+	httpServer          *http.Server
+	listener            net.Listener
+	agentSocketServer   *http.Server
+	agentSocketListener net.Listener
+	agentSocketPath     string
+	ctx                 context.Context
+	cancel              context.CancelFunc
+	settingService      service.SettingService
 }
 
 func NewServer() *Server {
@@ -264,31 +267,43 @@ func (s *Server) Start() (err error) {
 		s.httpServer.Serve(listener)
 	}()
 
+	if sockPath := config.GetAgentSocketPath(); sockPath != "" {
+		baseURL, err := s.settingService.GetWebPath()
+		if err != nil {
+			return err
+		}
+		if err := s.startAgentSocket(baseURL, sockPath); err != nil {
+			return err
+		}
+	}
+
 	return nil
 }
 
 func (s *Server) Stop() error {
 	var err error
+	if sockErr := s.stopAgentSocket(); sockErr != nil {
+		err = sockErr
+	}
 	if s.httpServer != nil {
 		shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 30*time.Second)
-		err = s.httpServer.Shutdown(shutdownCtx)
+		httpErr := s.httpServer.Shutdown(shutdownCtx)
 		cancelShutdown()
-		if err != nil {
+		if httpErr != nil {
 			s.cancel()
 			if s.listener != nil {
 				_ = s.listener.Close()
 			}
-			return err
+			return httpErr
 		}
 	} else if s.listener != nil {
-		err = s.listener.Close()
-		if err != nil {
+		if closeErr := s.listener.Close(); closeErr != nil {
 			s.cancel()
-			return err
+			return closeErr
 		}
 	}
 	s.cancel()
-	return nil
+	return err
 }
 
 func (s *Server) GetCtx() context.Context {
