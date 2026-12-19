@@ -84,7 +84,7 @@ func (s *ClashService) getClash(client *model.Client) (*string, []string, error)
 	}
 
 	localCount := len(*outbounds)
-	extOutbounds, extTags, extRemote := s.LinkService.getExternalOutboundsWithSource(&client.Links, true)
+	extOutbounds, extTags, extRemote := s.LinkService.getExternalOutboundsWithSource(&client.Links, true, remoteRemarkPrefix(&s.SettingService, client))
 	*outbounds = append(*outbounds, extOutbounds...)
 	*outTags = append(*outTags, extTags...)
 	remoteFlags := append(make([]bool, localCount), extRemote...)

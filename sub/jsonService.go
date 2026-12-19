@@ -61,7 +61,7 @@ func (j *JsonService) getJSON(client *model.Client) (*string, []string, error) {
 		return nil, nil, err
 	}
 
-	extOutbounds, extTags := j.LinkService.GetExternalOutbounds(&client.Links)
+	extOutbounds, extTags, _ := j.LinkService.getExternalOutboundsWithSource(&client.Links, false, remoteRemarkPrefix(&j.SettingService, client))
 	*outbounds = append(*outbounds, extOutbounds...)
 	*outTags = append(*outTags, extTags...)
 
@@ -111,6 +111,15 @@ func uniqueOutboundTag(tag string, taken map[string]bool) string {
 			return candidate
 		}
 	}
+}
+
+// remoteRemarkPrefix returns the client remark prefix for remote nodes when
+// subRemarkPrefix is enabled, matching local node behavior.
+func remoteRemarkPrefix(settings *service.SettingService, client *model.Client) string {
+	if !settings.SubRemarkPrefix(database.GetDB()) {
+		return ""
+	}
+	return client.Remark
 }
 
 // nodeRemark is the remark node names are prefixed with: the local node name

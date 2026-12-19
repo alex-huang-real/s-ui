@@ -43,20 +43,21 @@ func (s *LinkService) GetLinks(linkJson *json.RawMessage, types string, clientIn
 }
 
 func (s *LinkService) GetExternalOutbounds(linkJson *json.RawMessage) ([]map[string]interface{}, []string) {
-	return s.getExternalOutbounds(linkJson, false)
+	outbounds, tags, _ := s.getExternalOutboundsWithSource(linkJson, false, "")
+	return outbounds, tags
 }
 
 func (s *LinkService) GetExternalOutboundsForClash(linkJson *json.RawMessage) ([]map[string]interface{}, []string) {
-	outbounds, tags, _ := s.getExternalOutboundsWithSource(linkJson, true)
+	outbounds, tags, _ := s.getExternalOutboundsWithSource(linkJson, true, "")
 	return outbounds, tags
 }
 
 func (s *LinkService) getExternalOutbounds(linkJson *json.RawMessage, forClash bool) ([]map[string]interface{}, []string) {
-	outbounds, tags, _ := s.getExternalOutboundsWithSource(linkJson, forClash)
+	outbounds, tags, _ := s.getExternalOutboundsWithSource(linkJson, forClash, "")
 	return outbounds, tags
 }
 
-func (s *LinkService) getExternalOutboundsWithSource(linkJson *json.RawMessage, forClash bool) ([]map[string]interface{}, []string, []bool) {
+func (s *LinkService) getExternalOutboundsWithSource(linkJson *json.RawMessage, forClash bool, remotePrefix string) ([]map[string]interface{}, []string, []bool) {
 	links := []Link{}
 	err := json.Unmarshal(*linkJson, &links)
 	if err != nil {
@@ -78,9 +79,14 @@ func (s *LinkService) getExternalOutboundsWithSource(linkJson *json.RawMessage, 
 		case "external":
 			outbound, tag, err := parseOutbound(link.Uri, 0)
 			if err == nil && outbound != nil && len(tag) > 0 {
+				isRemote := link.Remote || strings.HasPrefix(tag, "remote-")
+				if isRemote && remotePrefix != "" {
+					tag = remotePrefix + "-" + tag
+					(*outbound)["tag"] = tag
+				}
 				outbounds = append(outbounds, *outbound)
 				tags = append(tags, tag)
-				remoteFlags = append(remoteFlags, link.Remote || strings.HasPrefix(tag, "remote-"))
+				remoteFlags = append(remoteFlags, isRemote)
 			}
 		case "sub":
 			subOutbounds, err := parseSub(link.Uri)
