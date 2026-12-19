@@ -51,7 +51,7 @@ func TestRemoteLifecycle(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	spec := `"Name":"test","Host":"example.org","SNI":"www.example.org","RealityPort":47867,"HYPort":443,"RealityClients":[1],"HYClients":[1]`
+	spec := `"Name":"test","Host":"example.org","SNI":"www.example.org","RealityPort":47867,"HYPort":443`
 	create := "{" + spec + `,"Action":"save","Enabled":true}`
 	if request("/api/nodes", create, "").Code != 401 {
 		t.Fatal("anonymous save")
@@ -70,6 +70,11 @@ func TestRemoteLifecycle(t *testing.T) {
 		return result.Obj.Token
 	}
 	token := save(create)
+	var clientService service.ClientService
+	if _, err := clientService.Save(db, "edit", json.RawMessage(`{"id":1,"remoteOnly":true,"remoteAccess":[{"id":1,"generation":1,"reality":true,"hy2":true}]}`), ""); err != nil {
+		t.Fatal(err)
+	}
+	save("{" + spec + `,"Action":"save","Enabled":true,"ID":1,"Generation":2,"RealityClients":[],"HYClients":[]}`)
 	if len(token) != 43 || request("/agent/sync", "{}", strings.Repeat("a", 43)).Code != 401 {
 		t.Fatal("authentication")
 	}
@@ -212,12 +217,12 @@ func TestRemoteLifecycle(t *testing.T) {
 		t.Fatal("recharged after reset")
 	}
 	old := token
-	token = save(`{"Action":"rotate","ID":1,"Generation":1}`)
+	token = save(`{"Action":"rotate","ID":1,"Generation":3}`)
 	if request("/agent/sync", "{}", old).Code != 401 {
 		t.Fatal("old token still works")
 	}
-	save("{" + spec + `,"Action":"save","Enabled":false,"ID":1,"Generation":2}`)
-	del := `{"Action":"delete","ID":1,"Generation":3}`
+	save("{" + spec + `,"Action":"save","Enabled":false,"ID":1,"Generation":4}`)
+	del := `{"Action":"delete","ID":1,"Generation":5}`
 	if strings.Contains(request("/api/nodes", del, "").Body.String(), `"success":true`) {
 		t.Fatal("deleted before drain")
 	}

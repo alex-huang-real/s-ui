@@ -106,19 +106,16 @@ func saveNode(c *gin.Context) {
 			if !r.Valid() {
 				return errors.New("invalid name, host, SNI or port")
 			}
-			var ids []uint
-			if err := db.Model(&model.Client{}).Pluck("id", &ids).Error; err != nil {
-				return err
-			}
-			known := map[uint]bool{}
-			for _, id := range ids {
-				known[id] = true
-			}
-			for _, id := range append(r.RealityClients, r.HYClients...) {
-				if !known[id] {
-					return errors.New("unknown client")
+			// The client editor owns assignments. Metadata edits, including
+			// requests from cached node forms, cannot change membership.
+			var existing service.NodeSpec
+			if n.ID != 0 {
+				if err := json.Unmarshal([]byte(n.Spec), &existing); err != nil {
+					return err
 				}
 			}
+			r.RealityClients = existing.RealityClients
+			r.HYClients = existing.HYClients
 			if r.RealityClients == nil {
 				r.RealityClients = []uint{}
 			}

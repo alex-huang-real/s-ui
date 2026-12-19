@@ -76,9 +76,25 @@ func (s *ClientService) Save(tx *gorm.DB, act string, data json.RawMessage, host
 	switch act {
 	case "new", "edit":
 		var client model.Client
+		var access struct {
+			RemoteOnly   bool
+			RemoteAccess []clientGrant
+		}
+		if err = json.Unmarshal(data, &access); err != nil {
+			return nil, err
+		}
 		err = json.Unmarshal(data, &client)
 		if err != nil {
 			return nil, err
+		}
+		if access.RemoteOnly {
+			if act != "edit" || client.Id == 0 || len(access.RemoteAccess) == 0 {
+				return nil, common.NewError("invalid remote-only edit")
+			}
+			if err = tx.Select("id").First(&model.Client{}, client.Id).Error; err != nil {
+				return nil, err
+			}
+			return nil, saveClientGrants(tx, client.Id, access.RemoteAccess)
 		}
 		if err = s.validateClientName(tx, &client); err != nil {
 			return nil, err
@@ -115,6 +131,9 @@ func (s *ClientService) Save(tx *gorm.DB, act string, data json.RawMessage, host
 			err = tx.Create(&client).Error
 		}
 		if err != nil {
+			return nil, err
+		}
+		if err = saveClientGrants(tx, client.Id, access.RemoteAccess); err != nil {
 			return nil, err
 		}
 	case "addbulk":
@@ -219,6 +238,9 @@ func (s *ClientService) Save(tx *gorm.DB, act string, data json.RawMessage, host
 			}
 			inboundIds = common.UnionUintArray(inboundIds, clientInbounds)
 		}
+		if err = removeClientGrants(tx, ids); err != nil {
+			return nil, err
+		}
 		err = tx.Where("id in ?", ids).Delete(model.Client{}).Error
 		if err != nil {
 			return nil, err
@@ -236,6 +258,9 @@ func (s *ClientService) Save(tx *gorm.DB, act string, data json.RawMessage, host
 		}
 		err = json.Unmarshal(client.Inbounds, &inboundIds)
 		if err != nil {
+			return nil, err
+		}
+		if err = removeClientGrants(tx, []uint{id}); err != nil {
 			return nil, err
 		}
 		err = tx.Where("id = ?", id).Delete(model.Client{}).Error
