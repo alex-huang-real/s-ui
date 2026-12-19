@@ -21,15 +21,11 @@ env:
 
 jobs:
   test:
-    # Skipped on a tag and on a published release: both ship a commit that
-    # already went through this gate on main.
-    if: ${{ github.event_name != 'release' && !startsWith(github.ref, 'refs/tags/') }}
+    # Custom tags can point to a release branch that never ran main CI.
     uses: ./.github/workflows/test.yml
 
   build-frontend:
     needs: test
-    # A skipped gate is not a failed one, so the build still runs on a tag.
-    if: ${{ always() && needs.test.result != 'failure' && needs.test.result != 'cancelled' }}
     runs-on: ubuntu-26.04
     steps:
       - name: Checkout repository (frontend only)
@@ -79,9 +75,6 @@ jobs:
   build-linux:
     name: build-${{ matrix.platform }}
     needs: build-frontend
-    # The `always()` on build-frontend only rescues that job: a skipped `test`
-    # keeps propagating down the graph unless every dependent repeats it.
-    if: ${{ always() && needs.build-frontend.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
@@ -281,6 +274,23 @@ jobs:
           path: ${{ steps.go-env.outputs.gocache }}
           key: ${{ steps.go-build-cache.outputs.cache-primary-key }}
 
+      - name: Package standalone node agent
+        run: |
+          set -e
+          . ./build-tags.sh
+          mkdir s-ui-agent
+          CGO_ENABLED=0 go build -ldflags="$(ldflags_for test)" -o s-ui-agent/s-ui-node-agent ./cmd/node-agent
+          cp s-ui.sh cmd/node-agent/s-ui-node-agent.service cmd/node-agent/agent.env.example s-ui-agent/
+          tar -zcf s-ui-agent-linux-${{ matrix.platform }}.tar.gz s-ui-agent
+          if [ "${{ matrix.platform }}" = amd64 ]; then
+            ./s-ui-agent/s-ui-node-agent -v
+            if [[ "$GITHUB_REF_TYPE" = tag && "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-[A-Za-z0-9]+(-[A-Za-z0-9]+)*\.[1-9][0-9]*$ ]]; then
+              for bin in ./s-ui/sui ./s-ui-agent/s-ui-node-agent; do
+                "$bin" -v | awk -v tag="$GITHUB_REF_NAME" '$1=="S-UI" && $2=="Release" && $3==tag {ok=1} END {exit !ok}'
+              done
+            fi
+          fi
+
       - name: Package
         run: tar -zcvf s-ui-linux-${{ matrix.platform }}.tar.gz s-ui
 
@@ -288,12 +298,13 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: s-ui-linux-${{ matrix.platform }}
-          path: ./s-ui-linux-${{ matrix.platform }}.tar.gz
+          path: |
+            ./s-ui-linux-${{ matrix.platform }}.tar.gz
+            ./s-ui-agent-linux-${{ matrix.platform }}.tar.gz
           retention-days: 30
 
   build-windows:
     needs: build-frontend
-    if: ${{ always() && needs.build-frontend.result == 'success' }}
     name: build-windows-${{ matrix.arch }}
     strategy:
       fail-fast: false
@@ -421,6 +432,7 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
       - name: Download build artifacts
         uses: actions/download-artifact@v8
         with:
@@ -432,6 +444,11 @@ jobs:
       - name: Generate SHA256SUMS
         run: |
           set -e
+          cp install.sh dist/
+          if [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-[A-Za-z0-9]+(-[A-Za-z0-9]+)*\.[1-9][0-9]*$ ]]; then
+            sed -i "s/^readonly bundled_release=''$/readonly bundled_release='$GITHUB_REF_NAME'/" dist/install.sh
+          fi
+          bash -n dist/install.sh
           cd dist
           sha256sum * > SHA256SUMS
           cat SHA256SUMS

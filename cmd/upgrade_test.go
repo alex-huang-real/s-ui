@@ -159,6 +159,25 @@ func TestUpgradeInstallationActivatesMigratedSQLite(t *testing.T) {
 	checkUpgradeDB(t, dbPath, config.GetVersion(), true)
 }
 
+func TestRollbackExecutableSurvivesReinstall(t *testing.T) {
+	d := t.TempDir()
+	old, cur := filepath.Join(d, "old"), filepath.Join(d, "sui")
+	for name, content := range map[string]string{old: "old", cur: "new"} {
+		if err := os.WriteFile(name, []byte(content), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := keepPreviousExecutable(old, cur); err != nil {
+		t.Fatal(err)
+	}
+	if err := keepPreviousExecutable(cur, cur); err != nil {
+		t.Fatal(err)
+	}
+	if b, e := os.ReadFile(cur + ".previous"); e != nil || string(b) != "old" {
+		t.Fatalf("lost original binary: %v", e)
+	}
+}
+
 func TestPrepareDatabasePreservesExistingSubscriptionToken(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "existing.db")
 	source, err := sql.Open("sqlite3", sqliteUpgradeDSN(path, "rwc"))

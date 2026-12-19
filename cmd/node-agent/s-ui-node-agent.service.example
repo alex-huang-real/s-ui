@@ -11,7 +11,10 @@ UMask=0077
 ExecStart=/usr/local/bin/s-ui-node-agent -panel https://panel.example.org/app/agent/sync -cert-name node.example.org -probe https://example.org/ -cert /etc/s-ui-agent/fullchain.pem -key /etc/s-ui-agent/privkey.pem
 Restart=on-failure
 RestartSec=5
-KillMode=control-group
+# Let the agent sample its live child before stopping it. A timed-out
+# stop still kills the entire group, including an orphaned sing-box.
+KillMode=mixed
+TimeoutStopSec=90s
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true

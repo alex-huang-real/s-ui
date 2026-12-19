@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -141,6 +142,15 @@ func upgradeInstallation(installed, newBinary, dbPath string, control func(strin
 	if err := os.Rename(nextBinary, installed); err != nil {
 		return err
 	}
+	// Keep a binary-only rollback alongside the service. The full snapshot
+	// remains in the private backup directory. Never roll back live counters.
+	if err := keepPreviousExecutable(oldBinary, installed); err != nil {
+		if restoreErr := os.Rename(oldBinary, installed); restoreErr != nil {
+			startOnFailure = false
+			return errors.Join(err, restoreErr)
+		}
+		return err
+	}
 	if err := os.Rename(prepared, dbPath); err != nil {
 		if restoreErr := os.Rename(oldBinary, installed); restoreErr != nil {
 			startOnFailure = false
@@ -159,6 +169,32 @@ func upgradeInstallation(installed, newBinary, dbPath string, control func(strin
 		return err
 	}
 	return control("start")
+}
+
+func keepPreviousExecutable(previous, current string) error {
+	digest := func(path string) (string, error) {
+		f, err := os.Open(path)
+		if err != nil {
+			return "", err
+		}
+		defer f.Close()
+		h := sha256.New()
+		_, err = io.Copy(h, f)
+		return string(h.Sum(nil)), err
+	}
+	old, err := digest(previous)
+	if err != nil {
+		return err
+	}
+	next, err := digest(current)
+	if err != nil || old == next {
+		return err
+	}
+	link := previous + ".rollback"
+	if err := os.Link(previous, link); err != nil {
+		return err
+	}
+	return os.Rename(link, current+".previous")
 }
 
 func prepareDatabase(path string) error {

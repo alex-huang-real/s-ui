@@ -22,6 +22,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/alireza0/s-ui/config"
 	"github.com/alireza0/s-ui/internal/fleet"
 	"github.com/alireza0/s-ui/internal/ownership"
 )
@@ -230,6 +231,7 @@ func (a *agent) sync(ctx context.Context) error {
 }
 
 func main() {
+	version := flag.Bool("v", false, "print agent and release versions")
 	var a agent
 	a.mon = &monitor{}
 	flag.StringVar(&a.mon.name, "cert-name", "", "expected HY2 certificate hostname")
@@ -244,6 +246,13 @@ func main() {
 	flag.StringVar(&a.key, "key", "", "local HY2 private key")
 	flag.StringVar(&tokenFile, "token-file", "/etc/s-ui-agent/token", "node token")
 	flag.Parse()
+	if *version {
+		fmt.Println("S-UI Agent\t", config.GetVersion())
+		if tag := config.GetReleaseTag(); tag != "" {
+			fmt.Println("S-UI Release\t", tag)
+		}
+		return
+	}
 	u, err := url.Parse(a.endpoint)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || !strings.HasSuffix(u.Path, "/agent/sync") {
 		log.Fatal("invalid HTTPS panel URL")

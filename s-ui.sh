@@ -961,7 +961,123 @@ generate_self_signed_cert() {
     before_show_menu
 }
 
+# Role commands never start an old core by implicitly reverting a database.
+role_stopped() {
+    local state
+    state=$(systemctl show "$1.service" -p ActiveState --value) || return 1
+    [[ $state == inactive || $state == failed ]] || {
+        echo "Drain and stop $1 first." >&2
+        return 1
+    }
+}
+
+# Replacement is staged on the same filesystem. Keep the current binary
+# until the new copy is ready. The caller owns the role lock.
+replace_offline() (
+    local bin=$1 source=$2 stage
+    [[ -f $source && ! -L $source && ! -L $bin ]] || return 1
+    stage=$(mktemp -d "$(dirname "$bin")/.s-ui-swap.XXXXXXXX") || return 1
+    trap 'rm -f -- "$stage/new" "$stage/old"; rmdir "$stage"' EXIT
+    install -m 0755 "$source" "$stage/new" || return 1
+    if [[ -n $3 ]]; then
+        local digest
+        digest=$(sha256sum "$stage/new") || return 1
+        [[ ${digest%% *} == "$3" ]] && "$stage/new" version | grep -q '^sing-box version ' || return 1
+    fi
+    if [[ -f $bin ]]; then
+        if cmp -s "$bin" "$stage/new"; then return 0; fi
+        ln "$bin" "$stage/old" && mv -fT "$stage/old" "$bin.previous" || return 1
+    fi
+    mv -fT "$stage/new" "$bin" || return 1
+    echo "Replaced $bin. Service remains stopped. Verify configuration before starting."
+)
+
+# Only execute the role installer attached to this release. A historical
+# positional-only installer could otherwise install a panel on an agent.
+role_installer() {
+    local tag=$1 file=$2 base sums expected actual
+    local -a args=(-q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 60)
+    [[ $tag =~ $SUI_RELEASE_TAG_PATTERN ]] || return 1
+    base="https://github.com/$SUI_RELEASE_REPOSITORY/releases/download/$tag"
+    sums=$(curl "${args[@]}" "$base/SHA256SUMS") || return 1
+    expected=$(awk '$2=="install.sh" || $2=="*install.sh" {print $1}' <<< "$sums")
+    [[ $expected =~ ^[a-f0-9]{64}$ ]] &&
+        curl "${args[@]}" -o "$file" "$base/install.sh" &&
+        actual=$(sha256sum "$file") && [[ ${actual%% *} == "$expected" ]] &&
+        grep -Fqx "readonly bundled_release='$tag'" "$file" &&
+        grep -Fqx "readonly SUI_RELEASE_REPOSITORY='$SUI_RELEASE_REPOSITORY'" "$file" &&
+        bash -n "$file"
+}
+
+role_command() {
+    local role=$1 action=$2 unit bin tag installer rc
+    case "$role" in
+        controller) unit=s-ui; bin=/usr/local/s-ui/sui ;;
+        agent) unit=s-ui-node-agent; bin=/usr/local/bin/s-ui-node-agent ;;
+        sing-box) unit=s-ui-node-agent; bin=/usr/local/bin/sing-box ;;
+        *) return 2 ;;
+    esac
+    if [[ $init_system != systemd ]]; then
+        echo "Use the original panel commands on OpenRC." >&2
+        return 1
+    fi
+    case "$action" in
+        version)
+            if [[ $role == sing-box ]]; then "$bin" version; else "$bin" -v; fi ;;
+        start|restart|stop|enable|disable|log|status)
+            [[ $role != sing-box && $# == 2 ]] || return 2
+            if [[ $action != status && $action != log ]]; then
+                exec 8>/run/s-ui-roles.lock && flock -n 8 || return 1
+            fi
+            "svc_$action" "$unit" ;;
+        update)
+            if [[ $role == sing-box ]]; then
+                # Offline input from an operator-verified upstream build.
+                [[ $# == 4 && $3 == /* && $4 =~ ^[a-f0-9]{64}$ ]] || return 2
+                exec 8>/run/s-ui-roles.lock && flock -n 8 && role_stopped "$unit" || return 1
+                replace_offline "$bin" "$3" "$4"
+                return $?
+            fi
+            [[ -x $bin && $# -le 3 ]] || return 2
+            tag=$3
+            if [[ -z $tag ]]; then
+                tag=$(latest_tag) || return 1
+                confirm "Install $SUI_RELEASE_REPOSITORY $tag for $role?" "n" || return 1
+            fi
+            [[ $tag =~ $SUI_RELEASE_TAG_PATTERN ]] || return 2
+            installer=$(mktemp) || return 1
+            if ! role_installer "$tag" "$installer"; then
+                rm -f -- "$installer"
+                echo "Cannot verify role installer. Historical releases require the original panel installer." >&2
+                return 1
+            fi
+            bash "$installer" "$tag" --role "$role"
+            rc=$?
+            rm -f -- "$installer"
+            return "$rc" ;;
+        rollback)
+            exec 8>/run/s-ui-roles.lock && flock -n 8 || return 1
+            if [[ $role == controller ]]; then
+                [[ $# == 3 && $3 == --legacy-verified ]] || {
+                    echo "Verify legacy ownership, compatible database, service mode and backup first. Then pass --legacy-verified." >&2
+                    return 2
+                }
+                if [[ -e /usr/local/bin/s-ui-node-agent ]]; then
+                    role_stopped s-ui-node-agent || return 1
+                fi
+                exec 9>/usr/local/s-ui/.s-ui-upgrade.lock && flock -n 9 || return 1
+            else
+                [[ $# == 2 ]] || return 2
+            fi
+            role_stopped "$unit" && replace_offline "$bin" "$bin.previous" ;;
+        *) show_usage; return 2 ;;
+    esac
+}
+
 show_usage() {
+    echo "s-ui controller|agent status|start|stop|restart|enable|disable|log|version|update [TAG]"
+    echo "s-ui controller rollback --legacy-verified | s-ui agent rollback"
+    echo "s-ui sing-box version | update /absolute/path SHA256 | rollback"
     echo -e "S-UI Control Menu Usage"
     echo -e "------------------------------------------"
     echo -e "SUBCOMMANDS:" 
@@ -1085,8 +1201,18 @@ show_menu() {
     esac
 }
 
+if [[ $# == 0 && -x /usr/local/bin/s-ui-node-agent && ! -x /usr/local/s-ui/sui ]]; then
+    show_usage
+    exit 0
+fi
+
 if [[ $# > 0 ]]; then
     case $1 in
+    controller|agent|sing-box)
+        role_command "$@"
+        exit $?
+        ;;
+    "help") show_usage ;;
     "start")
         check_install 0 && start s-ui 0
         ;;
@@ -1097,6 +1223,12 @@ if [[ $# > 0 ]]; then
         check_install 0 && restart s-ui 0
         ;;
     "status")
+        if [[ -x /usr/local/bin/s-ui-node-agent && $init_system == systemd ]]; then
+            rc=0
+            if [[ -x /usr/local/s-ui/sui ]]; then svc_status s-ui || rc=$?; fi
+            svc_status s-ui-node-agent || rc=$?
+            exit "$rc"
+        fi
         check_install 0 && status 0
         ;;
     "enable")

@@ -8,7 +8,21 @@ plain='\033[0m'
 readonly SUI_RELEASE_REPOSITORY='alex-huang-real/s-ui'
 readonly SUI_RELEASE_TAG_PATTERN='^v[0-9]+\.[0-9]+\.[0-9]+-[A-Za-z0-9]+(-[A-Za-z0-9]+)*\.[1-9][0-9]*$'
 
-if ! [[ "${1:-}" =~ $SUI_RELEASE_TAG_PATTERN ]]; then
+# Stamped only in the install.sh asset of a tagged GitHub release.
+readonly bundled_release=''
+if [[ $# == 2 && $1 == --role && -n $bundled_release ]]; then set -- "$bundled_release" "$@"; fi
+# Role-aware installers accept the historical positional tag in either order.
+role=legacy
+case $# in
+    1) release_tag=$1 ;;
+    3)
+        if [[ $1 == --role ]]; then role=$2; release_tag=$3
+        elif [[ $2 == --role ]]; then role=$3; release_tag=$1
+        else exit 2; fi ;;
+    *) echo "Usage: install.sh TAG [--role legacy|controller|agent|all]" >&2; exit 2 ;;
+esac
+case $role in legacy|controller|agent|all) ;; *) echo "Unknown role: $role" >&2; exit 2 ;; esac
+if ! [[ "$release_tag" =~ $SUI_RELEASE_TAG_PATTERN ]]; then
     printf 'Pass a published custom release tag from %s, for example v1.6.10-multi-node.1.\n' "$SUI_RELEASE_REPOSITORY" >&2
     exit 1
 fi
@@ -542,8 +556,75 @@ verify_checksum() {
     echo -e "${green}$(t checksum_ok)${plain}"
 }
 
+# The old panel path stays self-contained so old tags without an agent still work.
+stage_agent() {
+    local name="s-ui-agent-linux-$arch_name.tar.gz" file version
+    fetch "$base/$name" "$name" && verify_checksum "$name" "$sums" || return 1
+    mkdir s-ui-agent || return 1
+    for file in s-ui-node-agent s-ui.sh s-ui-node-agent.service agent.env.example; do
+        tar -xOzf "$name" "s-ui-agent/$file" >"s-ui-agent/$file" || return 1
+    done
+    bash -n s-ui-agent/s-ui.sh &&
+        grep -Fqx "readonly SUI_RELEASE_REPOSITORY='$SUI_RELEASE_REPOSITORY'" s-ui-agent/s-ui.sh &&
+        chmod 755 s-ui-agent/s-ui-node-agent &&
+        version=$(s-ui-agent/s-ui-node-agent -v) &&
+        grep -q '^S-UI Agent' <<< "$version" &&
+        awk -v tag="$tag" '$1=="S-UI" && $2=="Release" && $3==tag && NF==3 {ok=1} END {exit !ok}' <<< "$version"
+}
+
+install_atomic() {
+    local tmp
+    tmp=$(mktemp "$2.new.XXXXXXXX") || return 1
+    if ! install -m "$3" "$1" "$tmp" || ! mv -fT "$tmp" "$2"; then
+        rm -f -- "$tmp"
+        return 1
+    fi
+}
+
+agent_preflight() {
+    local state
+    state=$(systemctl show s-ui-node-agent.service -p ActiveState --value) || return 1
+    [[ $state == inactive || $state == failed ]] || {
+        echo 'Drain the node and stop s-ui-node-agent before replacing it.' >&2
+        return 1
+    }
+    [[ ! -L /usr/local/bin/s-ui-node-agent ]] || return 1
+}
+
+install_agent() {
+    local bin=/usr/local/bin/s-ui-node-agent unit=/etc/systemd/system/s-ui-node-agent.service
+    agent_preflight || return 1
+    if ! id s-ui-agent >/dev/null 2>&1; then
+        local shell
+        shell=$(command -v nologin) || return 1
+        useradd --system --user-group --home-dir /var/lib/s-ui-agent --shell "$shell" s-ui-agent || return 1
+    fi
+    mkdir -p /usr/local/bin /etc/s-ui-agent || return 1
+    install_atomic s-ui-agent/agent.env.example /etc/s-ui-agent/agent.env.example 0644 || return 1
+    if [[ ! -e $unit && ! -L $unit ]] && ! systemctl cat s-ui-node-agent.service >/dev/null 2>&1; then
+        install_atomic s-ui-agent/s-ui-node-agent.service "$unit" 0644 || return 1
+        systemctl daemon-reload || return 1
+    fi
+    if [[ ! -f /usr/bin/s-ui ]] || ! grep -q '^role_command()' /usr/bin/s-ui || [[ ! -x /usr/local/s-ui/sui ]]; then
+        install_atomic s-ui-agent/s-ui.sh /usr/bin/s-ui 0755 || return 1
+    fi
+    if [[ -f $bin ]] && ! cmp -s "$bin" s-ui-agent/s-ui-node-agent; then
+        install_atomic "$bin" "$bin.previous" 0755 || return 1
+    fi
+    install_atomic s-ui-agent/s-ui-node-agent "$bin" 0755 || return 1
+    echo "Agent $tag installed, stopped. Verify unit, agent.env, token or handoff, certificates and sing-box before starting."
+}
+
 install_s-ui() {
     local tag=$1 arch_name archive_name archive sums base
+    if [[ $role != legacy && $init_system != systemd ]]; then
+        echo "Role installation requires systemd. Use the positional tag for legacy OpenRC." >&2
+        return 1
+    fi
+    if [[ $role != legacy ]]; then
+        command -v flock >/dev/null || return 1
+        exec 8>/run/s-ui-roles.lock && flock -n 8 || return 1
+    fi
     arch_name=$(arch) || exit 1
     archive_name="s-ui-linux-$arch_name.tar.gz"
     echo "arch: $arch_name"
@@ -563,6 +644,13 @@ install_s-ui() {
     if ! fetch "$base/SHA256SUMS" "$sums"; then
         echo -e "${red}$(t sums_fetch_fail)${plain}" >&2
         exit 1
+    fi
+    if [[ $role == agent || $role == all ]]; then
+        stage_agent && agent_preflight || return 1
+        if [[ $role == agent ]]; then
+            install_agent
+            return $?
+        fi
     fi
     if ! fetch "$base/$archive_name" "$archive"; then
         printf "${red}$(t download_ver_fail)${plain}\n" "$tag" >&2
@@ -590,13 +678,30 @@ install_s-ui() {
         exit 1
     fi
 
+    if [[ $role != legacy ]] && ! grep -q '^role_command()' s-ui/s-ui.sh; then
+        echo "This historical panel only supports the legacy installer." >&2
+        return 1
+    fi
+    if [[ $role == all ]]; then
+        cmp -s s-ui-agent/s-ui.sh s-ui/s-ui.sh || return 1
+    fi
     if [[ -e /usr/local/s-ui/ ]]; then
+        echo "Existing panel detected. Retaining its current service mode and database."
         # Preserve the running service's configuration and database path.
-        "$workdir/s-ui/sui" apply-upgrade "$init_system" /usr/local/s-ui/sui "$workdir/s-ui/s-ui.sh"
-        return $?
+        "$workdir/s-ui/sui" apply-upgrade "$init_system" /usr/local/s-ui/sui "$workdir/s-ui/s-ui.sh" || return $?
+        if [[ $role == all ]]; then install_agent || return 1; fi
+        return 0
     fi
 
-    install_base || exit 1
+    if [[ $role != legacy ]]; then
+        if systemctl cat s-ui.service >/dev/null 2>&1 || [[ -e /etc/systemd/system/s-ui.service ]]; then
+            echo "Existing custom service found. Refusing a fresh panel install." >&2
+            return 1
+        fi
+        sed -i '/^\[Service\]$/a Environment=SUI_MODE=controller' s-ui/s-ui.service || return 1
+        grep -qx 'Environment=SUI_MODE=controller' s-ui/s-ui.service || return 1
+    fi
+    if [[ $role == legacy ]]; then install_base || exit 1; fi
 
     if ! cp -rf s-ui /usr/local/; then
         echo -e "${red}$(t extract_fail)${plain}"
@@ -609,7 +714,11 @@ install_s-ui() {
     fi
 
     config_after_install || exit 1
-    prepare_services || exit 1
+    if [[ $role == legacy ]]; then
+        prepare_services || exit 1
+    else
+        systemctl daemon-reload || exit 1
+    fi
 
     if [[ "${init_system}" == "openrc" ]]; then
         install_openrc_service
@@ -619,6 +728,7 @@ install_s-ui() {
         systemctl enable s-ui --now || exit 1
     fi
 
+    if [[ $role == all ]]; then install_agent || return 1; fi
     printf '%b\n' "${green}s-ui $tag${plain} $(t install_finished)"
     echo -e "$(t access_panel)${green}"
     /usr/local/s-ui/sui uri
@@ -628,4 +738,4 @@ install_s-ui() {
 }
 
 echo -e "${green}$(t executing)${plain}"
-install_s-ui "$1"
+install_s-ui "$release_tag"

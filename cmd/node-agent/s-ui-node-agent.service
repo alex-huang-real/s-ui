@@ -1,0 +1,27 @@
+[Unit]
+Description=s-ui remote sing-box agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=s-ui-agent
+StateDirectory=s-ui-agent
+StateDirectoryMode=0700
+UMask=0077
+EnvironmentFile=/etc/s-ui-agent/agent.env
+ExecStart=/usr/local/bin/s-ui-node-agent $AGENT_ARGS
+Restart=on-failure
+RestartSec=5
+# Let the agent sample its live child before stopping it. A timed-out
+# stop still kills the entire group, including an orphaned sing-box.
+KillMode=mixed
+TimeoutStopSec=90s
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+
+[Install]
+WantedBy=multi-user.target

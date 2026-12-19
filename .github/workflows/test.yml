@@ -66,6 +66,9 @@ jobs:
           path: ${{ steps.go-env.outputs.modcache }}
           key: ${{ steps.go-mod-cache.outputs.cache-primary-key }}
 
+      - name: Test role installer and offline rollback
+        run: bash tests/roles.sh
+
       - name: Check formatting
         run: |
           set -e
