@@ -8,7 +8,7 @@ User=s-ui-agent
 StateDirectory=s-ui-agent
 StateDirectoryMode=0700
 UMask=0077
-ExecStart=/usr/local/bin/s-ui-node-agent -panel https://panel.example.org/app/agent/sync -cert-name node.example.org -probe https://example.org/ -cert /etc/s-ui-agent/fullchain.pem -key /etc/s-ui-agent/privkey.pem
+ExecStart=/usr/local/bin/s-ui-agent -panel https://panel.example.org/app/agent/sync -cert-name node.example.org -probe https://example.org/ -cert /etc/s-ui-agent/fullchain.pem -key /etc/s-ui-agent/privkey.pem
 Restart=on-failure
 RestartSec=5
 # Let the agent sample its live child before stopping it. A timed-out

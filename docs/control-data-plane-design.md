@@ -30,7 +30,7 @@
 | 本地用户关联入站 ID。前端根据 VLESS 的 TLS Reality 开关和 Hysteria2 类型计算远程授权，既有单协议例外可保留 | 历史迁移读取实际授权集合，禁止按 UI 选项做笛卡尔积。批量、导入和 API 也要走统一校验 | [编辑器](../frontend/src/layouts/modals/Client.vue)、[授权事务](../service/client_remote.go) |
 | 远程 Spec 按协议存用户 ID，Generation 检测并发。凭据由节点 Seed 和用户配置等派生 | 保留原始节点 ID、Seed、协议配置输入和用户 ID。禁止把 GTT 当新远程节点重新派生凭据 | [远程模型](../database/model/remote.go)、[配置生成](../service/remote.go) |
 | 同步事务先记账再生成配置，版本匹配且无失败才更新 Published。订阅读取时再次过滤当前授权 | 继续区分期望、应用确认和订阅可见性，读取订阅不得写回用户链接 | [同步](../api/remote.go)、[记账](../api/usage.go)、[订阅](../sub/subHandler.go) |
-| Agent 仅接受 HTTPS，使用独立令牌，通常每轮后等待 20 秒。启动可从 active.json 恢复，停止 Agent 会停止其子进程 | 本机也要正确校验证书。影子实例不能读取正式状态目录。禁止两个管理器各自拉起同一内核 | [Agent](../cmd/node-agent/main.go)、[服务模板](../cmd/node-agent/s-ui-node-agent.service.example) |
+| Agent 仅接受 HTTPS，使用独立令牌，通常每轮后等待 20 秒。启动可从 active.json 恢复，停止 Agent 会停止其子进程 | 本机也要正确校验证书。影子实例不能读取正式状态目录。禁止两个管理器各自拉起同一内核 | [Agent](../cmd/node-agent/main.go)、[服务模板](../cmd/node-agent/s-ui-agent.service.example) |
 | 当前远程协议只承载特定 Reality、HY2 配置，统计使用本机 127.0.0.1:19085 | 未验证完整 GTT 配置前不可接管，不能因语法检查通过就忽略路由、用户或出口差异 | [共享协议](../internal/fleet/config.go)、[监控](../cmd/node-agent/monitor.go) |
 
 ## 3. 目标拓扑与职责
@@ -456,7 +456,7 @@ stateDiagram-v2
 | 容灾及容量 | 待填 | 待填 | NTT 实际余量、真实客户端缓存及切换结果。记录没有备用线路的用户，不能临时扩权 |
 | 计量与恢复 | 待填 | 待填 | 各来源末次时间、周期边界、账本代次、游标、备份编号、恢复耗时与负责人 |
 
-路径提示仅用于定位。[面板模板](../s-ui.service) 中可执行文件为 /usr/local/s-ui/sui，数据库目录受 SUI_DB_FOLDER 和程序目录影响，见 [路径逻辑](../config/config.go)。[Agent 模板](../cmd/node-agent/s-ui-node-agent.service.example) 使用专用账号，默认状态目录 /var/lib/s-ui-agent，令牌文件 /etc/s-ui-agent/token，均可覆盖。若发现实际拓扑、代理协议、数据库或托管方式与计划不符，先更新操作单再演练。
+路径提示仅用于定位。[面板模板](../s-ui.service) 中可执行文件为 /usr/local/s-ui/sui，数据库目录受 SUI_DB_FOLDER 和程序目录影响，见 [路径逻辑](../config/config.go)。[Agent 模板](../cmd/node-agent/s-ui-agent.service.example) 使用专用账号，默认状态目录 /var/lib/s-ui-agent，令牌文件 /etc/s-ui-agent/token，均可覆盖。若发现实际拓扑、代理协议、数据库或托管方式与计划不符，先更新操作单再演练。
 
 #### P0 兼容性判定基线（代码 fef5b36）
 

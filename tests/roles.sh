@@ -20,7 +20,8 @@ parser() (
     echo "$role $release_tag"
 )
 tag=v1.6.10-multi-node.4
-[[ $(parser "$tag") == "legacy $tag" ]]
+[[ $(parser "$tag") == "all $tag" ]]
+[[ $(parser --role legacy "$tag") == "legacy $tag" ]]
 [[ $(parser --role agent "$tag") == "agent $tag" ]]
 [[ $(parser "$tag" --role all) == "all $tag" ]]
 if parser --role invalid "$tag" || parser latest; then exit 1; fi
@@ -40,7 +41,7 @@ flock(){ return 0; }
 systemctl(){
     case $1 in
         show)
-            if [[ $2 == s-ui-node-agent.service ]]; then echo "${mock_state:-inactive}"; else echo inactive; fi ;;
+            if [[ $2 == s-ui-agent.service || $2 == s-ui-node-agent.service ]]; then echo "${mock_state:-inactive}"; else echo inactive; fi ;;
         cat) return 1 ;;
         daemon-reload|enable) echo "$*" >> "$root/events" ;;
         *) return 1 ;;
@@ -58,8 +59,8 @@ cd "$assets"
 cp "$sandbox/s-ui.sh" s-ui/
 cp "$sandbox/s-ui.sh" s-ui-agent/
 tr -d '\r' < "$repo/s-ui.service" > s-ui/s-ui.service
-cp "$repo"/cmd/node-agent/{s-ui-node-agent.service,agent.env.example} s-ui-agent/
-printf '#!/bin/bash\necho "S-UI Agent 1.6.10"\necho "S-UI Release %s"\n' "$tag" > s-ui-agent/s-ui-node-agent
+cp "$repo"/cmd/node-agent/{s-ui-agent.service,agent.env.example} s-ui-agent/
+printf '#!/bin/bash\necho "S-UI Agent 1.6.10"\necho "S-UI Release %s"\n' "$tag" > s-ui-agent/s-ui-agent
 printf '#!/bin/bash\necho "S-UI Release %s"\n' "$tag" > s-ui/sui
 tar czf s-ui-linux-amd64.tar.gz s-ui
 sha256sum *.tar.gz > SHA256SUMS
@@ -72,16 +73,16 @@ mv "$root/usr/local/s-ui" "$root/legacy"
 mv "$root/etc/systemd/system/s-ui.service" "$root/legacy/unit"
 tar czf s-ui-agent-linux-amd64.tar.gz s-ui-agent
 sha256sum *.tar.gz > SHA256SUMS
-bin=$root/usr/local/bin/s-ui-node-agent
+bin=$root/usr/local/bin/s-ui-agent
 printf 'bad' >> s-ui-agent-linux-amd64.tar.gz
 fail_if_ok run_install agent
 [[ ! -e $bin ]]
-sed -i 's/multi-node.4/multi-node.3/' s-ui-agent/s-ui-node-agent
+sed -i 's/multi-node.4/multi-node.3/' s-ui-agent/s-ui-agent
 tar czf s-ui-agent-linux-amd64.tar.gz s-ui-agent
 sha256sum *.tar.gz > SHA256SUMS
 fail_if_ok run_install all
 [[ ! -e $bin && ! -e $root/usr/local/s-ui ]]
-sed -i 's/multi-node.3/multi-node.4/' s-ui-agent/s-ui-node-agent
+sed -i 's/multi-node.3/multi-node.4/' s-ui-agent/s-ui-agent
 tar czf s-ui-agent-linux-amd64.tar.gz s-ui-agent
 sha256sum *.tar.gz > SHA256SUMS
 run_install agent
@@ -94,7 +95,7 @@ run_install controller
 cmp "$root/legacy/unit" "$root/etc/systemd/system/s-ui.service"
 [[ -x $bin && ! -f $root/etc/s-ui-agent/agent.env ]]
 [[ $(grep -c '^legacy$' "$root/events") == 1 ]]
-echo custom > "$root/etc/systemd/system/s-ui-node-agent.service"
+echo custom > "$root/etc/systemd/system/s-ui-agent.service"
 echo existing > "$root/etc/s-ui-agent/agent.env"
 printf '#!/bin/bash\necho previous\n' > "$bin"
 mock_state=active
@@ -104,7 +105,7 @@ mock_state=inactive
 run_install agent
 run_install agent
 [[ $("$bin.previous") == previous ]]
-grep -qx custom "$root/etc/systemd/system/s-ui-node-agent.service"
+grep -qx custom "$root/etc/systemd/system/s-ui-agent.service"
 grep -qx existing "$root/etc/s-ui-agent/agent.env"
 mock_state=active
 fail_if_ok role_command agent rollback

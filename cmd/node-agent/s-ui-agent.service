@@ -9,7 +9,7 @@ StateDirectory=s-ui-agent
 StateDirectoryMode=0700
 UMask=0077
 EnvironmentFile=/etc/s-ui-agent/agent.env
-ExecStart=/usr/local/bin/s-ui-node-agent $AGENT_ARGS
+ExecStart=/usr/local/bin/s-ui-agent $AGENT_ARGS
 Restart=on-failure
 RestartSec=5
 # Let the agent sample its live child before stopping it. A timed-out

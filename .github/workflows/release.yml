@@ -281,13 +281,13 @@ jobs:
           mkdir s-ui-agent
           TAGS=$(tags_for agent)
           LDFLAGS=$(ldflags_for agent)
-          CGO_ENABLED=0 go build -tags "$TAGS" -ldflags="$LDFLAGS" -o s-ui-agent/s-ui-node-agent ./cmd/node-agent
-          cp s-ui.sh cmd/node-agent/s-ui-node-agent.service cmd/node-agent/agent.env.example s-ui-agent/
+          CGO_ENABLED=0 go build -tags "$TAGS" -ldflags="$LDFLAGS" -o s-ui-agent/s-ui-agent ./cmd/node-agent
+          cp s-ui.sh cmd/node-agent/s-ui-agent.service cmd/node-agent/agent.env.example s-ui-agent/
           tar -zcf s-ui-agent-linux-${{ matrix.platform }}.tar.gz s-ui-agent
           if [ "${{ matrix.platform }}" = amd64 ]; then
-            ./s-ui-agent/s-ui-node-agent -v
+            ./s-ui-agent/s-ui-agent -v
             if [[ "$GITHUB_REF_TYPE" = tag && "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-[A-Za-z0-9]+(-[A-Za-z0-9]+)*\.[1-9][0-9]*$ ]]; then
-              for bin in ./s-ui/sui ./s-ui-agent/s-ui-node-agent; do
+              for bin in ./s-ui/sui ./s-ui-agent/s-ui-agent; do
                 "$bin" -v | awk -v tag="$GITHUB_REF_NAME" '$1=="S-UI" && $2=="Release" && $3==tag {ok=1} END {exit !ok}'
               done
             fi

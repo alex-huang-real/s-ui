@@ -1013,8 +1013,8 @@ role_command() {
     local role=$1 action=$2 unit bin tag installer rc
     case "$role" in
         controller) unit=s-ui; bin=/usr/local/s-ui/sui ;;
-        agent) unit=s-ui-node-agent; bin=/usr/local/bin/s-ui-node-agent ;;
-        sing-box) unit=s-ui-node-agent; bin=/usr/local/bin/sing-box ;;
+        agent) unit=s-ui-agent; bin=/usr/local/bin/s-ui-agent ;;
+        sing-box) unit=s-ui-agent; bin=/usr/local/bin/sing-box ;;
         *) return 2 ;;
     esac
     if [[ $init_system != systemd ]]; then
@@ -1062,7 +1062,8 @@ role_command() {
                     echo "Verify legacy ownership, compatible database, service mode and backup first. Then pass --legacy-verified." >&2
                     return 2
                 }
-                if [[ -e /usr/local/bin/s-ui-node-agent ]]; then
+                if [[ -e /usr/local/bin/s-ui-agent || -e /usr/local/bin/s-ui-node-agent ]]; then
+                    role_stopped s-ui-agent || return 1
                     role_stopped s-ui-node-agent || return 1
                 fi
                 exec 9>/usr/local/s-ui/.s-ui-upgrade.lock && flock -n 9 || return 1
@@ -1201,7 +1202,7 @@ show_menu() {
     esac
 }
 
-if [[ $# == 0 && -x /usr/local/bin/s-ui-node-agent && ! -x /usr/local/s-ui/sui ]]; then
+if [[ $# == 0 && -x /usr/local/bin/s-ui-agent && ! -x /usr/local/s-ui/sui ]]; then
     show_usage
     exit 0
 fi
@@ -1223,10 +1224,10 @@ if [[ $# > 0 ]]; then
         check_install 0 && restart s-ui 0
         ;;
     "status")
-        if [[ -x /usr/local/bin/s-ui-node-agent && $init_system == systemd ]]; then
+        if [[ -x /usr/local/bin/s-ui-agent && $init_system == systemd ]]; then
             rc=0
             if [[ -x /usr/local/s-ui/sui ]]; then svc_status s-ui || rc=$?; fi
-            svc_status s-ui-node-agent || rc=$?
+            svc_status s-ui-agent || rc=$?
             exit "$rc"
         fi
         check_install 0 && status 0

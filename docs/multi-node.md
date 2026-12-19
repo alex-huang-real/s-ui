@@ -6,14 +6,14 @@
 
 - 前端在 frontend 目录执行 npm ci、npm test、npm run build。构建主面板前按照原项目流程嵌入前端 dist。
 - 后端使用项目 Go 工具链与 SQLite 所需的 CGO，执行 go test ./...。额外使用项目 build-tags.sh 中的标签与链接参数运行全套测试，以覆盖 Reality 与 QUIC 内核配置。
-- Linux amd64 Agent 可在仓库根目录执行 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o s-ui-node-agent ./cmd/node-agent。它调用独立的 /usr/local/bin/sing-box，请使用与面板内核匹配且支持 Reality、QUIC 的版本。
+- Linux amd64 Agent 可在仓库根目录执行 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o s-ui-agent ./cmd/node-agent。它调用独立的 /usr/local/bin/sing-box，请使用与面板内核匹配且支持 Reality、QUIC 的版本。
 - api/remote_test.go 覆盖注册、授权、版本确认、订阅和停用。cmd/node-agent/main_test.go 使用模拟进程与本地 TLS 服务。请另行验证真实证书、网络连通性、子进程切换和客户端握手。
 
 ## 隔离环境联调
 
 1. 面板「节点」注册测试节点，填写英文名称、客户端可达的域名、Reality 目标 SNI 和 TCP、UDP 端口并保存。进入「用户管理 → 添加或编辑用户 → 基本信息」，在本地入站下方按节点勾选 Reality 和 Hysteria2。HY2 的证书必须覆盖节点域名。未分配用户的协议不会监听。
 2. 使用页面给出的完整 HTTPS 同步地址，保留面板路径前缀。反向代理需转发 Authorization。Agent 仅主动连面板，无需开放管理端口。
-3. 参考 cmd/node-agent/s-ui-node-agent.service.example，准备无登录权限的 s-ui-agent 账号。把一次性显示的令牌保存到 /etc/s-ui-agent/token，限制为该账号可读的 0600 文件。HY2 证书及私钥由远端本地管理，更新证书或令牌后重启 Agent。不要把私钥、令牌、数据库备份或状态目录提交到 Git。
+3. 参考 cmd/node-agent/s-ui-agent.service.example，准备无登录权限的 s-ui-agent 账号。把一次性显示的令牌保存到 /etc/s-ui-agent/token，限制为该账号可读的 0600 文件。HY2 证书及私钥由远端本地管理，更新证书或令牌后重启 Agent。不要把私钥、令牌、数据库备份或状态目录提交到 Git。
 4. 等面板收到确认，用原订阅令牌分别拉取普通链接、Clash 和 sing-box，对比未分配用户。自定义模板中写死的节点及策略组保持原样，按需将 remote- 开头的节点加入自动选择和故障切换组。检查静态代理是否对所有用户可见。
 5. 断开面板连接，检查已应用节点可用，再恢复连接并撤销授权。退役前先停用，等 Agent 确认空配置再删除。离线失联的主机需要在主机侧独立停服。
 

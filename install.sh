@@ -11,11 +11,13 @@ readonly SUI_RELEASE_TAG_PATTERN='^v[0-9]+\.[0-9]+\.[0-9]+-[A-Za-z0-9]+(-[A-Za-z
 # Stamped only in the install.sh asset of a tagged GitHub release.
 readonly bundled_release=''
 if [[ $# == 2 && $1 == --role && -n $bundled_release ]]; then set -- "$bundled_release" "$@"; fi
-# Role-aware installers accept the historical positional tag in either order.
-role=legacy
+# Default to installing both controller and local agent on systemd hosts.
+role=all
+role_explicit=0
 case $# in
     1) release_tag=$1 ;;
     3)
+        role_explicit=1
         if [[ $1 == --role ]]; then role=$2; release_tag=$3
         elif [[ $2 == --role ]]; then role=$3; release_tag=$1
         else exit 2; fi ;;
@@ -561,13 +563,13 @@ stage_agent() {
     local name="s-ui-agent-linux-$arch_name.tar.gz" file version
     fetch "$base/$name" "$name" && verify_checksum "$name" "$sums" || return 1
     mkdir s-ui-agent || return 1
-    for file in s-ui-node-agent s-ui.sh s-ui-node-agent.service agent.env.example; do
+    for file in s-ui-agent s-ui.sh s-ui-agent.service agent.env.example; do
         tar -xOzf "$name" "s-ui-agent/$file" >"s-ui-agent/$file" || return 1
     done
     bash -n s-ui-agent/s-ui.sh &&
         grep -Fqx "readonly SUI_RELEASE_REPOSITORY='$SUI_RELEASE_REPOSITORY'" s-ui-agent/s-ui.sh &&
-        chmod 755 s-ui-agent/s-ui-node-agent &&
-        version=$(s-ui-agent/s-ui-node-agent -v) &&
+        chmod 755 s-ui-agent/s-ui-agent &&
+        version=$(s-ui-agent/s-ui-agent -v) &&
         grep -q '^S-UI Agent' <<< "$version" &&
         awk -v tag="$tag" '$1=="S-UI" && $2=="Release" && $3==tag && NF==3 {ok=1} END {exit !ok}' <<< "$version"
 }
@@ -582,17 +584,21 @@ install_atomic() {
 }
 
 agent_preflight() {
-    local state
-    state=$(systemctl show s-ui-node-agent.service -p ActiveState --value) || return 1
-    [[ $state == inactive || $state == failed ]] || {
-        echo 'Drain the node and stop s-ui-node-agent before replacing it.' >&2
-        return 1
-    }
-    [[ ! -L /usr/local/bin/s-ui-node-agent ]] || return 1
+    local state svc
+    for svc in s-ui-agent.service s-ui-node-agent.service; do
+        state=$(systemctl show "$svc" -p ActiveState --value) || return 1
+        [[ $state == inactive || $state == failed ]] || {
+            echo "Drain the node and stop $svc before replacing it." >&2
+            return 1
+        }
+    done
+    [[ ! -L /usr/local/bin/s-ui-agent ]] || return 1
 }
 
 install_agent() {
-    local bin=/usr/local/bin/s-ui-node-agent unit=/etc/systemd/system/s-ui-node-agent.service
+    local bin=/usr/local/bin/s-ui-agent unit=/etc/systemd/system/s-ui-agent.service
+    local old_bin=/usr/local/bin/s-ui-node-agent old_unit=/etc/systemd/system/s-ui-node-agent.service
+    local old_enabled='' migrated=0
     agent_preflight || return 1
     if ! id s-ui-agent >/dev/null 2>&1; then
         local shell
@@ -601,22 +607,47 @@ install_agent() {
     fi
     mkdir -p /usr/local/bin /etc/s-ui-agent || return 1
     install_atomic s-ui-agent/agent.env.example /etc/s-ui-agent/agent.env.example 0644 || return 1
-    if [[ ! -e $unit && ! -L $unit ]] && ! systemctl cat s-ui-node-agent.service >/dev/null 2>&1; then
-        install_atomic s-ui-agent/s-ui-node-agent.service "$unit" 0644 || return 1
+    if [[ ! -e $unit && ! -L $unit ]] && ! systemctl cat s-ui-agent.service >/dev/null 2>&1; then
+        install_atomic s-ui-agent/s-ui-agent.service "$unit" 0644 || return 1
         systemctl daemon-reload || return 1
     fi
     if [[ ! -f /usr/bin/s-ui ]] || ! grep -q '^role_command()' /usr/bin/s-ui || [[ ! -x /usr/local/s-ui/sui ]]; then
         install_atomic s-ui-agent/s-ui.sh /usr/bin/s-ui 0755 || return 1
     fi
-    if [[ -f $bin ]] && ! cmp -s "$bin" s-ui-agent/s-ui-node-agent; then
+    if [[ -f $bin ]] && ! cmp -s "$bin" s-ui-agent/s-ui-agent; then
         install_atomic "$bin" "$bin.previous" 0755 || return 1
+    elif [[ ! -f $bin && -f $old_bin && ! -L $old_bin ]]; then
+        install_atomic "$old_bin" "$bin.previous" 0755 || return 1
     fi
-    install_atomic s-ui-agent/s-ui-node-agent "$bin" 0755 || return 1
-    echo "Agent $tag installed, stopped. Verify unit, agent.env, token or handoff and certificates. Only external mode needs a separate sing-box."
+    install_atomic s-ui-agent/s-ui-agent "$bin" 0755 || return 1
+    if [[ -f $old_bin || -L $old_bin ]]; then
+        rm -f -- "$old_bin" || return 1
+        migrated=1
+    fi
+    if [[ -e $old_unit || -L $old_unit ]]; then
+        old_enabled=$(systemctl is-enabled s-ui-node-agent.service 2>/dev/null || true)
+        systemctl disable s-ui-node-agent.service >/dev/null 2>&1 || true
+        mv -f "$old_unit" "$old_unit.bak" || return 1
+        systemctl daemon-reload || return 1
+        if [[ $old_enabled == enabled ]]; then
+            systemctl enable s-ui-agent.service >/dev/null 2>&1 || true
+        fi
+        migrated=1
+    fi
+    if [[ -S /run/s-ui/agent.sock ]]; then
+        chgrp s-ui-agent /run/s-ui /run/s-ui/agent.sock 2>/dev/null || true
+    fi
+    if [[ $migrated == 1 ]]; then
+        echo "Migrated legacy s-ui-node-agent to s-ui-agent. Old unit saved as $old_unit.bak; previous binary saved as $bin.previous."
+    fi
+    echo "Agent $tag installed, stopped. Verify unit, agent.env (same-host: -panel-socket /run/s-ui/agent.sock), token or handoff and certificates. Only external mode needs a separate sing-box."
 }
 
 install_s-ui() {
     local tag=$1 arch_name archive_name archive sums base
+    if [[ ${role_explicit:-0} == 0 && $role == all && $init_system != systemd ]]; then
+        role=legacy
+    fi
     if [[ $role != legacy && $init_system != systemd ]]; then
         echo "Role installation requires systemd. Use the positional tag for legacy OpenRC." >&2
         return 1
@@ -700,6 +731,13 @@ install_s-ui() {
         fi
         sed -i '/^\[Service\]$/a Environment=SUI_MODE=controller' s-ui/s-ui.service || return 1
         grep -qx 'Environment=SUI_MODE=controller' s-ui/s-ui.service || return 1
+        if [[ $role == all ]]; then
+            sed -i '/^Environment=SUI_MODE=controller$/a Environment=SUI_AGENT_SOCKET=/run/s-ui/agent.sock' s-ui/s-ui.service || return 1
+            sed -i '/^Environment=SUI_AGENT_SOCKET=\/run\/s-ui\/agent.sock$/a RuntimeDirectory=s-ui' s-ui/s-ui.service || return 1
+            sed -i '/^RuntimeDirectory=s-ui$/a RuntimeDirectoryMode=0750' s-ui/s-ui.service || return 1
+            sed -i '/^RuntimeDirectoryMode=0750$/a ExecStartPost=/bin/sh -c '\''for i in 1 2 3 4 5 6 7 8 9 10; do [ -S /run/s-ui/agent.sock ] && chgrp s-ui-agent /run/s-ui /run/s-ui/agent.sock 2>/dev/null && exit 0; sleep 0.2; done; exit 0'\''' s-ui/s-ui.service || return 1
+            grep -qx 'Environment=SUI_AGENT_SOCKET=/run/s-ui/agent.sock' s-ui/s-ui.service || return 1
+        fi
     fi
     if [[ $role == legacy ]]; then install_base || exit 1; fi
 
