@@ -51,8 +51,9 @@ go vet ./...
 go test -tags "$tags" -ldflags "$flags" ./...
 go test -race -short -tags "$tags" -ldflags "$flags" ./...
 work=$(mktemp -d)
-CGO_ENABLED=0 go build -tags with_quic,with_utls,badlinkname,tfogo_checklinkname0 \
-  -ldflags "$flags" -o "$work/agent" ./cmd/node-agent
+agent_tags=$(tags_for agent)
+agent_flags=$(ldflags_for agent)
+CGO_ENABLED=0 go build -tags "$agent_tags" -ldflags "$agent_flags" -o "$work/agent" ./cmd/node-agent
 export SUI_TEST_AGENT="$work/agent" SUI_TEST_RUNTIME=embedded SUI_TEST_GRANTS=1
 : "${SUI_TEST_PANEL:?set absolute path to isolated .4 panel binary}"
 : "${SUI_TEST_BOX:?set absolute path to standalone sing-box}"

@@ -279,7 +279,9 @@ jobs:
           set -e
           . ./build-tags.sh
           mkdir s-ui-agent
-          CGO_ENABLED=0 go build -tags "with_quic,with_utls,badlinkname,tfogo_checklinkname0" -ldflags="$(ldflags_for test)" -o s-ui-agent/s-ui-node-agent ./cmd/node-agent
+          TAGS=$(tags_for agent)
+          LDFLAGS=$(ldflags_for agent)
+          CGO_ENABLED=0 go build -tags "$TAGS" -ldflags="$LDFLAGS" -o s-ui-agent/s-ui-node-agent ./cmd/node-agent
           cp s-ui.sh cmd/node-agent/s-ui-node-agent.service cmd/node-agent/agent.env.example s-ui-agent/
           tar -zcf s-ui-agent-linux-${{ matrix.platform }}.tar.gz s-ui-agent
           if [ "${{ matrix.platform }}" = amd64 ]; then

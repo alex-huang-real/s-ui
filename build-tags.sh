@@ -8,6 +8,7 @@
 # Without tags sing-box swaps in the stubs from core/register_*_stub.go.
 #
 #   profile   linkname  cronet   used by
+#   agent     yes       -        standalone Linux Agent with embedded sing-box
 #   test      yes       -        go test; release.yml's non-naive targets
 #   dev       yes       musl     build.sh
 #   release   yes       musl     release.yml, naive targets only
@@ -25,6 +26,7 @@ NAIVE_TAGS="with_naive_outbound"
 
 tags_for() {
     case "$1" in
+        agent)       echo "with_quic,with_utls,${LINKNAME_TAGS}" ;;
         test)        echo "${BASE_TAGS},${LINKNAME_TAGS}" ;;
         dev|release) echo "${BASE_TAGS},${LINKNAME_TAGS},${NAIVE_TAGS},with_musl" ;;
         windows)     echo "${BASE_TAGS},${LINKNAME_TAGS},${NAIVE_TAGS},with_purego" ;;
@@ -39,7 +41,7 @@ tags_for() {
 # Only the flags tied to the tags; callers add their own platform linking flags.
 ldflags_for() {
     case "$1" in
-        test|dev|release|windows) flags="-w -s -checklinkname=0" ;;
+        agent|test|dev|release|windows) flags="-w -s -checklinkname=0" ;;
         docker)                   flags="-w -s" ;;
         *)
             echo "build-tags.sh: unknown build profile '$1'" >&2
