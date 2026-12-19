@@ -3,14 +3,14 @@ package web
 import (
 	"bytes"
 	"context"
+	"github.com/alireza0/s-ui/logger"
+	"github.com/op/go-logging"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
-	"github.com/alireza0/s-ui/logger"
-	"github.com/op/go-logging"
 )
 
 func TestAgentSocketServer(t *testing.T) {
