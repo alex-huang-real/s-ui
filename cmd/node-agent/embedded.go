@@ -1,0 +1,137 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"os"
+	"runtime/debug"
+	"strings"
+
+	"github.com/alireza0/s-ui/internal/fleet"
+	box "github.com/sagernet/sing-box"
+	api "github.com/sagernet/sing-box/experimental/v2rayapi"
+	"github.com/sagernet/sing-box/include"
+	"github.com/sagernet/sing-box/option"
+	"github.com/sagernet/sing/common/json"
+)
+
+func (p *process) sample(ctx context.Context, m *monitor, dir string) error {
+	return m.collect(ctx, dir, p.generation, statsAddr)
+}
+
+type embedded struct {
+	instance   *box.Box
+	stats      *api.StatsService
+	generation int
+	cancel     context.CancelFunc
+}
+
+func (e *embedded) healthy() bool { return e.instance != nil }
+
+func loadEmbedded(ctx context.Context, path string) (*box.Box, *api.StatsService, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	inbounds := include.InboundRegistry()
+	// Use the same graceful QUIC close as Legacy when replacing a live kernel.
+	registerAgentQUIC(inbounds)
+	ctx = box.Context(ctx, inbounds, include.OutboundRegistry(), include.EndpointRegistry(), include.DNSTransportRegistry(), include.ServiceRegistry(), include.CertificateProviderRegistry())
+	opts, err := json.UnmarshalExtendedContext[option.Options](ctx, data)
+	if err != nil {
+		return nil, nil, err
+	}
+	// Preserve the external config on disk. Only the in-memory copy loses the listener.
+	if opts.Experimental == nil || opts.Experimental.V2RayAPI == nil || opts.Experimental.V2RayAPI.Stats == nil {
+		return nil, nil, errors.New("missing user statistics")
+	}
+	statsOpts := opts.Experimental.V2RayAPI.Stats
+	if !statsOpts.Enabled || len(statsOpts.Users) == 0 {
+		return nil, nil, errors.New("missing metered users")
+	}
+	// Library mode can default to trace, including sensitive Reality diagnostics.
+	// Never inherit trace/debug logging from a historical handoff template.
+	if opts.Log == nil {
+		opts.Log = &option.LogOptions{}
+	}
+	switch opts.Log.Level {
+	case "warn", "error", "fatal", "panic":
+	default:
+		opts.Log.Level = "warn"
+	}
+	stats := api.NewStatsService(*statsOpts)
+	opts.Experimental.V2RayAPI = nil
+	b, err := box.New(box.Options{Context: ctx, Options: opts})
+	if err != nil {
+		return nil, nil, err
+	}
+	b.Router().AppendTracker(stats)
+	return b, stats, nil
+}
+
+func (e *embedded) check(path string) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	b, _, err := loadEmbedded(ctx, path)
+	if err != nil {
+		return err
+	}
+	return b.Close()
+}
+
+func (e *embedded) start(path string) error {
+	if e.healthy() {
+		return errors.New("embedded kernel already running")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	b, stats, err := loadEmbedded(ctx, path)
+	if err != nil {
+		cancel()
+		return err
+	}
+	if err = b.Start(); err != nil {
+		cancel()
+		return err
+	}
+	e.instance, e.stats, e.cancel = b, stats, cancel
+	e.generation++
+	return nil
+}
+
+func (e *embedded) stop() error {
+	if !e.healthy() {
+		return nil
+	}
+	defer e.cancel()
+	b := e.instance
+	e.instance, e.stats = nil, nil
+	return b.Close()
+}
+
+func (e *embedded) sample(ctx context.Context, m *monitor, dir string) error {
+	if e.stats == nil {
+		return errors.New("statistics unavailable")
+	}
+	reply, err := e.stats.QueryStats(ctx, &api.QueryStatsRequest{})
+	if err != nil {
+		return err
+	}
+	return m.record(dir, e.generation, reply)
+}
+
+func embeddedCapabilities(cert bool) *fleet.Capabilities {
+	c := capabilities("", cert)
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, dep := range info.Deps {
+			if dep.Path == "github.com/sagernet/sing-box" {
+				c.Kernel = strings.TrimPrefix(dep.Version, "v")
+			}
+		}
+		for _, s := range info.Settings {
+			if s.Key == "-tags" {
+				c.BuildTags = capabilities("Tags: "+s.Value, cert).BuildTags
+			}
+		}
+	}
+	return c
+}

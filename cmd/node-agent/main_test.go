@@ -18,7 +18,8 @@ type fakeProcess struct {
 	stops                                            int
 }
 
-func (p *fakeProcess) healthy() bool { return p.running }
+func (p *fakeProcess) sample(context.Context, *monitor, string) error { return nil }
+func (p *fakeProcess) healthy() bool                                  { return p.running }
 func (p *fakeProcess) check(path string) error {
 	if p.invalid {
 		return errors.New("invalid")

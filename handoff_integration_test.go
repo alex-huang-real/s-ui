@@ -133,7 +133,13 @@ func TestProcessHandoff(t *testing.T) {
 	cp := start(panel, "--mode", "controller")
 	defer func() { kill(cp) }()
 	time.Sleep(time.Second)
-	ag := start(agent, "-handoff", "-state", dir, "-bin", box, "-panel", fmt.Sprintf("https://127.0.0.1:%d/app/agent/sync", web), "-panel-ca", crt)
+	args := []string{"-handoff", "-state", dir, "-panel", fmt.Sprintf("https://127.0.0.1:%d/app/agent/sync", web), "-panel-ca", crt}
+	if os.Getenv("SUI_TEST_RUNTIME") == "embedded" {
+		args = append(args, "-runtime", "embedded", "-bin", filepath.Join(root, "absent"))
+	} else {
+		args = append(args, "-bin", box)
+	}
+	ag := start(agent, args...)
 	seal := func() { must(os.WriteFile(filepath.Join(dir, "seal.request"), nil, 0600)) }
 	defer func() {
 		if ag.ProcessState == nil {
@@ -202,6 +208,17 @@ func TestProcessHandoff(t *testing.T) {
 		t.Fatal("unexpected charge while offline")
 	}
 	t.Log("durable offline sample")
+	if os.Getenv("SUI_TEST_RUNTIME") == "embedded" {
+		// Kill only after the sample is durable. Recovery must not need a live panel.
+		kill(ag)
+		ag = start(agent, args...)
+		wait(exchange)
+		wait(func() bool {
+			var u fleet.Usage
+			return fleet.ReadState(dir, "usage.json", &u) == nil && u[base.Id].Up >= 131072 && u[base.Id].Down >= 131072
+		})
+		t.Log("offline restart restored grants and ledger")
+	}
 	cp = start(panel, "--mode", "controller")
 	wait(func() bool { x := read(); return x.Up >= base.Up+65536 && x.Down >= base.Down+65536 })
 	t.Log("replayed offline usage")
@@ -216,7 +233,11 @@ func TestProcessHandoff(t *testing.T) {
 	var ledger fleet.Ledger
 	must(fleet.ReadState(dir, "sealed.json", &ledger))
 	v := ledger.Totals[base.Id]
-	if v.Up < 131072 || v.Down < 131072 {
+	minimum := int64(131072)
+	if os.Getenv("SUI_TEST_RUNTIME") == "embedded" {
+		minimum += 65536
+	}
+	if v.Up < minimum || v.Down < minimum {
 		t.Fatal("missing tail", v)
 	}
 	for range 2 {

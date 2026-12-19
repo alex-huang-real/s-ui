@@ -612,7 +612,7 @@ install_agent() {
         install_atomic "$bin" "$bin.previous" 0755 || return 1
     fi
     install_atomic s-ui-agent/s-ui-node-agent "$bin" 0755 || return 1
-    echo "Agent $tag installed, stopped. Verify unit, agent.env, token or handoff, certificates and sing-box before starting."
+    echo "Agent $tag installed, stopped. Verify unit, agent.env, token or handoff and certificates. Only external mode needs a separate sing-box."
 }
 
 install_s-ui() {

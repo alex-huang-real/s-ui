@@ -14,7 +14,6 @@ import (
 
 type localOwner struct {
 	bundle fleet.LocalBundle
-	proc   *process
 	grants fleet.Grants
 }
 
@@ -26,14 +25,10 @@ func (a *agent) applyLocal(g fleet.Grants) error {
 	if err != nil {
 		return err
 	}
-	old := l.proc.cmd
 	if err = a.activate(data, len(ids) == 0); err != nil {
 		return err
 	}
 	a.mon.identities = ids
-	if old != l.proc.cmd {
-		a.mon.pid = 0
-	}
 	l.grants = g
 	if err = fleet.WriteState(a.dir, "grants.json", g); err != nil {
 		return err
@@ -44,7 +39,7 @@ func (a *agent) applyLocal(g fleet.Grants) error {
 }
 
 func (a *agent) sampleLocal() error {
-	return a.mon.collect(context.Background(), a.dir, a.local.proc.cmd.Process.Pid, statsAddr)
+	return a.runtime.sample(context.Background(), a.mon, a.dir)
 }
 
 func (a *agent) acceptLocal(reply fleet.Response) error {
@@ -72,7 +67,7 @@ func (a *agent) acceptLocal(reply fleet.Response) error {
 
 func (a *agent) runLocal(ctx context.Context) error {
 	l := a.local
-	defer l.proc.stop()
+	defer a.runtime.stop()
 	var g fleet.Grants
 	err := fleet.ReadState(a.dir, "grants.json", &g)
 	if err != nil && !os.IsNotExist(err) {
@@ -85,7 +80,7 @@ func (a *agent) runLocal(ctx context.Context) error {
 	for {
 		_, statErr := os.Stat(filepath.Join(a.dir, "seal.request"))
 		if statErr == nil || ctx.Err() != nil {
-			if l.proc.healthy() {
+			if a.runtime.healthy() {
 				if err := a.sampleLocal(); err != nil {
 					if ctx.Err() != nil {
 						return err
@@ -95,7 +90,7 @@ func (a *agent) runLocal(ctx context.Context) error {
 					continue
 				}
 			}
-			if err := l.proc.stop(); err != nil {
+			if err := a.runtime.stop(); err != nil {
 				return err
 			}
 			if statErr == nil {
@@ -120,14 +115,14 @@ func (a *agent) runLocal(ctx context.Context) error {
 				}
 				g = nil
 			}
-			if !l.proc.healthy() && len(a.mon.identities) > 0 {
+			if !a.runtime.healthy() && len(a.mon.identities) > 0 {
 				a.report.Applied = ""
 				if err := a.applyLocal(l.grants); err != nil {
 					a.report.Failure = "apply"
 				}
 			}
 			health := &a.mon.health
-			health.Running = l.proc.healthy()
+			health.Running = a.runtime.healthy()
 			health.StatsOK = health.Running && a.sampleLocal() == nil
 			a.report.Health = health
 			a.report.Usage = a.mon.totals

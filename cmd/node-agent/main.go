@@ -1,4 +1,4 @@
-// node-agent polls one panel over HTTPS and manages one dedicated sing-box process.
+// node-agent polls one panel over HTTPS and manages one sing-box runtime.
 package main
 
 import (
@@ -28,15 +28,17 @@ import (
 )
 
 type runtime interface {
+	sample(context.Context, *monitor, string) error
 	check(string) error
 	start(string) error
 	stop() error
 	healthy() bool
 }
 type process struct {
-	bin  string
-	cmd  *exec.Cmd
-	done chan error
+	bin        string
+	cmd        *exec.Cmd
+	done       chan error
+	generation int
 }
 
 func (p *process) check(path string) error {
@@ -73,6 +75,7 @@ func (p *process) start(path string) error {
 		p.cmd = nil
 		return errors.New("sing-box exited during startup")
 	case <-time.After(3 * time.Second):
+		p.generation++
 		return nil
 	}
 }
@@ -152,8 +155,8 @@ func (a *agent) activate(data []byte, empty bool) error {
 		}
 	}
 	// Drain after validation, immediately before replacing the serving process.
-	if a.local != nil && a.local.proc.healthy() {
-		if err = a.sampleLocal(); err != nil {
+	if a.mon != nil && a.runtime.healthy() {
+		if err = a.runtime.sample(context.Background(), a.mon, a.dir); err != nil {
 			return err
 		}
 	}
@@ -236,6 +239,7 @@ func main() {
 	a.mon = &monitor{}
 	flag.StringVar(&a.mon.name, "cert-name", "", "expected HY2 certificate hostname")
 	flag.StringVar(&a.mon.probe, "probe", "", "optional operator-selected HTTPS health URL")
+	mode := flag.String("runtime", "external", "sing-box runtime: embedded or external")
 	var bin, tokenFile string
 	handoff := flag.Bool("handoff", false, "use protected same-host bundle and dedicated state directory")
 	panelCA := flag.String("panel-ca", "", "trusted panel CA PEM")
@@ -248,6 +252,7 @@ func main() {
 	flag.Parse()
 	if *version {
 		fmt.Println("S-UI Agent\t", config.GetVersion())
+		fmt.Println("Embedded sing-box\t", embeddedCapabilities(false).Kernel)
 		if tag := config.GetReleaseTag(); tag != "" {
 			fmt.Println("S-UI Release\t", tag)
 		}
@@ -269,7 +274,15 @@ func main() {
 		log.Fatal("agent runtime ownership: ", err)
 	}
 	defer release()
-	proc := &process{bin: bin}
+	var proc runtime
+	switch *mode {
+	case "external":
+		proc = &process{bin: bin}
+	case "embedded":
+		proc = &embedded{}
+	default:
+		log.Fatal("unknown runtime")
+	}
 	if *handoff {
 		var b fleet.LocalBundle
 		if err = fleet.ReadState(a.dir, "bundle.json", &b); err != nil {
@@ -284,7 +297,7 @@ func main() {
 		if _, err = os.Stat(filepath.Join(a.dir, "usage.json")); err != nil {
 			log.Fatal("missing handoff ledger")
 		}
-		a.local = &localOwner{bundle: b, proc: proc}
+		a.local = &localOwner{bundle: b}
 		a.token = b.Token
 	} else {
 		if _, e := os.Stat(filepath.Join(a.dir, "bundle.json")); !os.IsNotExist(e) {
@@ -303,7 +316,12 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	a.mon.health.Capabilities = inspectKernel(bin, a.cert != "" && a.key != "" && a.mon.name != "")
+	localCert := a.cert != "" && a.key != "" && a.mon.name != ""
+	if *mode == "embedded" {
+		a.mon.health.Capabilities = embeddedCapabilities(localCert)
+	} else {
+		a.mon.health.Capabilities = inspectKernel(bin, localCert)
+	}
 	a.runtime = proc
 	a.http = &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -331,7 +349,7 @@ func main() {
 		// Persist the tail locally even if the panel is offline. Its next
 		// successful poll will deduplicate the cumulative sample.
 		if proc.healthy() {
-			if err := a.mon.collect(context.Background(), a.dir, proc.cmd.Process.Pid, statsAddr); err != nil {
+			if err := proc.sample(context.Background(), a.mon, a.dir); err != nil {
 				log.Print("final traffic sample failed: ", err)
 			}
 		}
@@ -345,7 +363,7 @@ func main() {
 				log.Print("failed to restore active config")
 			}
 		}
-		a.observe(ctx, proc)
+		a.observe(ctx)
 		prev := a.report.Applied
 		err = a.sync(ctx)
 		if err != nil {

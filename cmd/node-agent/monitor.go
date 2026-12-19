@@ -26,7 +26,7 @@ type monitor struct {
 	roots            *x509.CertPool
 	name, probe      string
 	totals, previous fleet.Usage
-	pid              int
+	generation       int
 	health           fleet.Health
 }
 
@@ -45,7 +45,7 @@ func readUsage(dir string) (fleet.Usage, error) {
 	return u, nil
 }
 
-func (m *monitor) collect(ctx context.Context, dir string, pid int, addr string) error {
+func (m *monitor) collect(ctx context.Context, dir string, generation int, addr string) error {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
@@ -60,6 +60,10 @@ func (m *monitor) collect(ctx context.Context, dir string, pid int, addr string)
 	if err != nil {
 		return err
 	}
+	return m.record(dir, generation, &reply)
+}
+
+func (m *monitor) record(dir string, generation int, reply *api.QueryStatsResponse) error {
 	sample := fleet.Usage{}
 	for _, s := range reply.Stat {
 		var id uint
@@ -80,26 +84,34 @@ func (m *monitor) collect(ctx context.Context, dir string, pid int, addr string)
 		v := sample[id]
 		switch direction {
 		case "uplink":
-			v.Up = s.Value
+			v.Up += s.Value
 		case "downlink":
-			v.Down = s.Value
+			v.Down += s.Value
 		default:
 			continue
 		}
 		sample[id] = v
 	}
-	return m.accumulate(dir, pid, sample)
+	return m.accumulate(dir, generation, sample)
 }
 
-func (m *monitor) accumulate(dir string, pid int, sample fleet.Usage) error {
+func (m *monitor) accumulate(dir string, generation int, sample fleet.Usage) error {
 	next := fleet.Usage{}
 	for k, v := range m.totals {
 		next[k] = v
 	}
+	// Missing counters in a cumulative snapshot must not reset the baseline.
+	if generation == m.generation {
+		for id, old := range m.previous {
+			if _, ok := sample[id]; !ok && old != (fleet.Bytes{}) {
+				return errors.New("incomplete traffic snapshot")
+			}
+		}
+	}
 	changed := false
 	for id, v := range sample {
 		old := m.previous[id]
-		if pid != m.pid {
+		if generation != m.generation {
 			old = fleet.Bytes{}
 		}
 		if old == v {
@@ -111,6 +123,9 @@ func (m *monitor) accumulate(dir string, pid int, sample fleet.Usage) error {
 		total := next[id]
 		total.Up += v.Up - old.Up
 		total.Down += v.Down - old.Down
+		if total.Up < 0 || total.Down < 0 {
+			return errors.New("traffic ledger overflow")
+		}
 		next[id] = total
 		changed = true
 	}
@@ -119,7 +134,7 @@ func (m *monitor) accumulate(dir string, pid int, sample fleet.Usage) error {
 			return err
 		}
 	}
-	m.totals, m.previous, m.pid = next, sample, pid
+	m.totals, m.previous, m.generation = next, sample, generation
 	return nil
 }
 
@@ -221,12 +236,13 @@ func (a *agent) prepare(data []byte) ([]byte, int64, error) {
 	return b, expiry, err
 }
 
-func (a *agent) observe(ctx context.Context, p *process) {
+func (a *agent) observe(ctx context.Context) {
+	p := a.runtime
 	m := a.mon
 	m.health.Running = p.healthy()
 	m.health.StatsOK = false
 	if m.health.Running {
-		m.health.StatsOK = m.collect(ctx, a.dir, p.cmd.Process.Pid, statsAddr) == nil
+		m.health.StatsOK = p.sample(ctx, m, a.dir) == nil
 		data, err := os.ReadFile(a.active())
 		if err == nil {
 			var expires int64

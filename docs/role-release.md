@@ -35,7 +35,8 @@ bash install.sh v1.6.10-multi-node.4 --role agent
 
 ## 节点初始化
 
-- 二进制在 `/usr/local/bin/s-ui-node-agent`，默认子进程在 `/usr/local/bin/sing-box`。确认对应内核的协议能力、架构和版本。安装器提供 `/etc/s-ui-agent/agent.env.example`，仅新单元读取同目录 agent.env。现有自定义单元继续使用自己的启动参数。
+- 二进制在 `/usr/local/bin/s-ui-node-agent`。P2.5 起新装示例 `/etc/s-ui-agent/agent.env.example` 显式使用 `-runtime embedded`，内核随 Agent 一起升级，跳过下文独立内核命令。填写实际端点和凭据后保存到同目录 agent.env。旧单元继续使用原参数，无 -runtime 时按 external 启动，独立程序默认路径为 `/usr/local/bin/sing-box`。
+- 切换前排空、核实末次流量、停 Agent 并备份服务和账本。只变更运行参数，保留原状态目录与证书钩子。验证双协议、无 19085 监听、账本和回执。回到 .4 前去掉 -runtime 及其值，恢复独立内核，沿用最新计量。详见[架构设计第 6.3 节](control-data-plane-design.md)。
 - 远程节点按 [多节点说明](multi-node.md) 准备 HTTPS 地址、独立令牌文件、证书及续期权限。令牌单独存放，禁止写进命令行或示例。新单元的 s-ui-agent 账号使用 0700 状态目录，环境文件由 root 管理。确认受限用户可读证书。新单元采用 KillMode=mixed，让 Agent 在终止子进程前采样。旧单元需人工核对，不自动改写。
 - GTT 本机接管按[架构设计第 7 节](control-data-plane-design.md)执行。使用独立交接目录、同一 SUI_RUNTIME_LOCK 和 `-handoff -state ...`。确认目录及锁在 systemd 沙箱内可写，两个服务能看到同一个锁文件。不要使用 PrivateTmp 隔离的临时路径。确认内嵌 Core 停止、控制面已改为 controller、交接代次匹配后才启动本机 Agent。不能把远程模板直接用于接管。
 
