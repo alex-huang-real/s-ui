@@ -23,21 +23,33 @@ import (
 )
 
 type NodeSpec struct {
-	Name           string
-	Host           string
-	SNI            string
-	RealityPort    int
-	HYPort         int
-	Enabled        bool
-	RealityClients []uint
-	HYClients      []uint
+	Name                 string
+	Host                 string
+	SNI                  string
+	RealityPort          int
+	HYPort               int
+	Enabled              bool
+	RealityClients       []uint
+	HYClients            []uint
+	Listen               string `json:",omitempty"`
+	RealityHandshakePort int    `json:",omitempty"`
+	HYSNI                string `json:",omitempty"`
+	HYMasquerade         string `json:",omitempty"`
+	HYObfsPassword       string `json:",omitempty"`
+	HYUpMbps             int    `json:",omitempty"`
+	HYDownMbps           int    `json:",omitempty"`
 }
 
 var validName = regexp.MustCompile("^[a-zA-Z0-9_-]{1,48}$")
 
 func (s NodeSpec) Valid() bool {
 	return validName.MatchString(s.Name) && fleet.Domain(s.SNI) && (fleet.Domain(s.Host) || net.ParseIP(s.Host).To4() != nil) &&
-		s.RealityPort > 0 && s.RealityPort <= 65535 && s.HYPort > 0 && s.HYPort <= 65535
+		s.RealityPort > 0 && s.RealityPort <= 65535 && s.HYPort > 0 && s.HYPort <= 65535 &&
+		(s.Listen == "" || net.ParseIP(s.Listen) != nil) &&
+		s.RealityHandshakePort >= 0 && s.RealityHandshakePort <= 65535 &&
+		(s.HYSNI == "" || fleet.Domain(s.HYSNI)) &&
+		fleet.ValidMasquerade(s.HYMasquerade) &&
+		s.HYUpMbps >= 0 && s.HYDownMbps >= 0
 }
 
 type PublishedLink struct {
@@ -68,7 +80,19 @@ func Desired(n model.RemoteNode, clients []model.Client, now int64) (fleet.Confi
 	if err != nil {
 		return fleet.Config{}, nil, err
 	}
-	cfg := fleet.Config{SNI: s.SNI, RealityPort: s.RealityPort, HYPort: s.HYPort, PrivateKey: enc(key.Bytes()), ShortID: hex.EncodeToString(derive("sid")[:8])}
+	cfg := fleet.Config{
+		SNI:                  s.SNI,
+		RealityPort:          s.RealityPort,
+		HYPort:               s.HYPort,
+		PrivateKey:           enc(key.Bytes()),
+		ShortID:              hex.EncodeToString(derive("sid")[:8]),
+		Listen:               s.Listen,
+		RealityHandshakePort: s.RealityHandshakePort,
+		HYMasquerade:         s.HYMasquerade,
+		HYObfsPassword:       s.HYObfsPassword,
+		HYUpMbps:             s.HYUpMbps,
+		HYDownMbps:           s.HYDownMbps,
+	}
 	pub := Publication{}
 	if !s.Enabled {
 		return cfg, pub, nil
@@ -101,7 +125,26 @@ func Desired(n model.RemoteNode, clients []model.Client, now int64) (fleet.Confi
 		if slices.Contains(s.HYClients, c.Id) {
 			pw := enc(derive("hy2/" + id + "/" + string(creds["hysteria2"])))
 			cfg.HY2 = append(cfg.HY2, fleet.User{Name: id, Password: pw})
-			add("hy2", fmt.Sprintf("hysteria2://%s@%s:%d?security=tls&sni=%s", pw, s.Host, s.HYPort, s.Host))
+			hySNI := s.HYSNI
+			if hySNI == "" {
+				hySNI = s.Host
+			}
+			uri := fmt.Sprintf("hysteria2://%s@%s:%d?security=tls&sni=%s", pw, s.Host, s.HYPort, hySNI)
+			if s.HYObfsPassword != "" || s.HYUpMbps > 0 || s.HYDownMbps > 0 {
+				q := url.Values{"security": {"tls"}, "sni": {hySNI}}
+				if s.HYObfsPassword != "" {
+					q.Set("obfs", "salamander")
+					q.Set("obfs-password", s.HYObfsPassword)
+				}
+				if s.HYUpMbps > 0 {
+					q.Set("downmbps", fmt.Sprintf("%d", s.HYUpMbps))
+				}
+				if s.HYDownMbps > 0 {
+					q.Set("upmbps", fmt.Sprintf("%d", s.HYDownMbps))
+				}
+				uri = fmt.Sprintf("hysteria2://%s@%s:%d?%s", pw, s.Host, s.HYPort, q.Encode())
+			}
+			add("hy2", uri)
 		}
 	}
 	return cfg, pub, nil

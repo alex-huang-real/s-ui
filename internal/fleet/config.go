@@ -8,19 +8,26 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"net/url"
 	"regexp"
 	"strings"
 )
 
 type User struct{ Name, Password string }
 type Config struct {
-	RealityPort int
-	HYPort      int
-	SNI         string
-	PrivateKey  string
-	ShortID     string
-	VLESS       []User
-	HY2         []User
+	RealityPort          int
+	HYPort               int
+	SNI                  string
+	PrivateKey           string
+	ShortID              string
+	VLESS                []User
+	HY2                  []User
+	Listen               string `json:",omitempty"`
+	RealityHandshakePort int    `json:",omitempty"`
+	HYMasquerade         string `json:",omitempty"`
+	HYObfsPassword       string `json:",omitempty"`
+	HYUpMbps             int    `json:",omitempty"`
+	HYDownMbps           int    `json:",omitempty"`
 }
 type Bytes struct{ Up, Down int64 }
 type Usage map[uint]Bytes
@@ -78,10 +85,30 @@ func Domain(s string) bool {
 	}
 	return true
 }
+func ValidMasquerade(s string) bool {
+	if s == "" {
+		return true
+	}
+	u, err := url.ParseRequestURI(s)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" &&
+		u.User == nil && u.Fragment == "" && !strings.ContainsAny(s, " \r\n\t") && len(s) <= 512
+}
 func (c Config) Empty() bool { return len(c.VLESS)+len(c.HY2) == 0 }
 func (c Config) Render(cert, key string) ([]byte, error) {
-	if !Domain(c.SNI) || c.RealityPort < 1 || c.HYPort < 1 || c.RealityPort > 65535 || c.HYPort > 65535 {
+	if !Domain(c.SNI) || c.RealityPort < 1 || c.HYPort < 1 || c.RealityPort > 65535 || c.HYPort > 65535 ||
+		(c.Listen != "" && net.ParseIP(c.Listen) == nil) ||
+		c.RealityHandshakePort < 0 || c.RealityHandshakePort > 65535 ||
+		!ValidMasquerade(c.HYMasquerade) ||
+		c.HYUpMbps < 0 || c.HYDownMbps < 0 {
 		return nil, errors.New("invalid node parameters")
+	}
+	listen := c.Listen
+	if listen == "" {
+		listen = "0.0.0.0"
+	}
+	handshakePort := c.RealityHandshakePort
+	if handshakePort == 0 {
+		handshakePort = 443
 	}
 	type obj = map[string]any
 	ins := []obj{}
@@ -90,8 +117,8 @@ func (c Config) Render(cert, key string) ([]byte, error) {
 		for _, u := range c.VLESS {
 			users = append(users, obj{"name": u.Name, "uuid": u.Password, "flow": "xtls-rprx-vision"})
 		}
-		ins = append(ins, obj{"type": "vless", "tag": "reality", "listen": "0.0.0.0", "listen_port": c.RealityPort, "users": users,
-			"tls": obj{"enabled": true, "server_name": c.SNI, "reality": obj{"enabled": true, "private_key": c.PrivateKey, "short_id": []string{c.ShortID}, "handshake": obj{"server": c.SNI, "server_port": 443}}}})
+		ins = append(ins, obj{"type": "vless", "tag": "reality", "listen": listen, "listen_port": c.RealityPort, "users": users,
+			"tls": obj{"enabled": true, "server_name": c.SNI, "reality": obj{"enabled": true, "private_key": c.PrivateKey, "short_id": []string{c.ShortID}, "handshake": obj{"server": c.SNI, "server_port": handshakePort}}}})
 	}
 	if len(c.HY2) > 0 {
 		if cert == "" || key == "" {
@@ -101,8 +128,21 @@ func (c Config) Render(cert, key string) ([]byte, error) {
 		for _, u := range c.HY2 {
 			users = append(users, obj{"name": u.Name, "password": u.Password})
 		}
-		ins = append(ins, obj{"type": "hysteria2", "tag": "hy2", "listen": "0.0.0.0", "listen_port": c.HYPort, "users": users,
-			"tls": obj{"enabled": true, "certificate_path": cert, "key_path": key}})
+		hy := obj{"type": "hysteria2", "tag": "hy2", "listen": listen, "listen_port": c.HYPort, "users": users,
+			"tls": obj{"enabled": true, "certificate_path": cert, "key_path": key}}
+		if c.HYMasquerade != "" {
+			hy["masquerade"] = c.HYMasquerade
+		}
+		if c.HYObfsPassword != "" {
+			hy["obfs"] = obj{"type": "salamander", "password": c.HYObfsPassword}
+		}
+		if c.HYUpMbps > 0 {
+			hy["up_mbps"] = c.HYUpMbps
+		}
+		if c.HYDownMbps > 0 {
+			hy["down_mbps"] = c.HYDownMbps
+		}
+		ins = append(ins, hy)
 	}
 	return json.MarshalIndent(obj{"inbounds": ins, "outbounds": []obj{{"type": "direct", "tag": "direct"}}, "route": obj{"rules": []obj{{"action": "sniff"}, {"protocol": "dns", "action": "hijack-dns"}}}}, "", "  ")
 }
