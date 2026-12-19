@@ -116,12 +116,35 @@ func TestRemoteLifecycle(t *testing.T) {
 	if strings.Contains(request("/api/nodes", "", "").Body.String(), token) {
 		t.Fatal("token visible in list")
 	}
-	if err := db.Model(&model.Client{}).Where("id=1").Update("enable", false).Error; err != nil {
+	rep := fleet.Report{Applied: want.Revision, Health: &fleet.Health{Running: true, StatsOK: true, ProbeMS: 52}, Usage: fleet.Usage{1: {Up: 5, Down: 7}, 2: {Up: 900}}}
+	sync(rep)
+	sync(rep)
+	rep.Usage[1] = fleet.Bytes{Up: 2}
+	sync(rep)
+	var alice, bob model.Client
+	if db.First(&alice, 1).Error != nil || db.First(&bob, 2).Error != nil || alice.Up != 5 || alice.Down != 7 || bob.Up != 0 {
+		t.Fatal("duplicate, stale or unauthorized traffic")
+	}
+	if !strings.Contains(request("/api/nodes", "", "").Body.String(), `"ProbeMS":52`) {
+		t.Fatal("missing health")
+	}
+	if err := db.Model(&model.Client{}).Where("id=1").Update("volume", 13).Error; err != nil {
 		t.Fatal(err)
 	}
-	drained := sync(fleet.Report{Applied: want.Revision})
+	rep.Usage[1] = fleet.Bytes{Up: 6, Down: 7}
+	drained := sync(rep)
 	if drained.Config == nil || !drained.Config.Empty() {
 		t.Fatal("user not removed")
+	}
+	if err := db.Model(&model.Client{}).Where("id=1").Updates(map[string]any{"up": 0, "down": 0, "enable": false}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if d := sync(rep); d.Config == nil || !d.Config.Empty() {
+		t.Fatal("disabled user restored")
+	}
+	var reset model.Client
+	if db.First(&reset, 1).Error != nil || reset.Up != 0 || reset.Down != 0 {
+		t.Fatal("recharged after reset")
 	}
 	old := token
 	token = save(`{"Action":"rotate","ID":1,"Generation":1}`)

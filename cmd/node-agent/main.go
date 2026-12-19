@@ -90,6 +90,7 @@ func (p *process) stop() error {
 }
 
 type agent struct {
+	mon                             *monitor
 	dir, cert, key, endpoint, token string
 	runtime                         runtime
 	report                          fleet.Report
@@ -107,12 +108,30 @@ func (a *agent) apply(cfg fleet.Config) error {
 	if err != nil {
 		return err
 	}
+	if a.mon != nil && !cfg.Empty() {
+		var expires int64
+		data, expires, err = a.prepare(data)
+		if err != nil {
+			a.mon.health.CertError = true
+			return err
+		}
+		if err = a.activate(data, false); err != nil {
+			return err
+		}
+		a.mon.health.Expires = expires
+		a.mon.health.CertError = false
+		return nil
+	}
+	return a.activate(data, cfg.Empty())
+}
+func (a *agent) activate(data []byte, empty bool) error {
+	var err error
 	path := a.active()
 	_, statErr := os.Stat(path)
 	if statErr != nil && !os.IsNotExist(statErr) {
 		return statErr
 	}
-	if statErr == nil && !cfg.Empty() && a.runtime.healthy() {
+	if statErr == nil && !empty && a.runtime.healthy() {
 		if active, readErr := os.ReadFile(path); readErr == nil && bytes.Equal(data, active) {
 			return nil
 		}
@@ -122,7 +141,7 @@ func (a *agent) apply(cfg fleet.Config) error {
 		return err
 	}
 	defer os.Remove(candidate)
-	if !cfg.Empty() {
+	if !empty {
 		if err = a.runtime.check(candidate); err != nil {
 			return errors.New("validation failed")
 		}
@@ -130,7 +149,7 @@ func (a *agent) apply(cfg fleet.Config) error {
 	if err = a.runtime.stop(); err != nil {
 		return rollbackFailed
 	}
-	if cfg.Empty() {
+	if empty {
 		if statErr == nil {
 			err = os.Remove(path)
 		}
@@ -192,6 +211,9 @@ func (a *agent) sync(ctx context.Context) error {
 
 func main() {
 	var a agent
+	a.mon = &monitor{}
+	flag.StringVar(&a.mon.name, "cert-name", "", "expected HY2 certificate hostname")
+	flag.StringVar(&a.mon.probe, "probe", "", "optional operator-selected HTTPS health URL")
 	var bin, tokenFile string
 	flag.StringVar(&a.dir, "state", "/var/lib/s-ui-agent", "private state directory")
 	flag.StringVar(&a.endpoint, "panel", "", "HTTPS URL ending in /agent/sync")
@@ -218,7 +240,12 @@ func main() {
 	if err = os.MkdirAll(a.dir, 0700); err != nil {
 		log.Fatal(err)
 	}
-	a.runtime = &process{bin: bin}
+	a.mon.totals, err = readUsage(a.dir)
+	if err != nil {
+		log.Fatal(err)
+	}
+	proc := &process{bin: bin}
+	a.runtime = proc
 	a.http = &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
@@ -231,6 +258,7 @@ func main() {
 				log.Print("failed to restore active config")
 			}
 		}
+		a.observe(ctx, proc)
 		prev := a.report.Applied
 		err = a.sync(ctx)
 		if err != nil {

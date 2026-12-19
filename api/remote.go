@@ -59,7 +59,7 @@ func listNodes(c *gin.Context) {
 			jsonMsg(c, "", err)
 			return
 		}
-		rows = append(rows, gin.H{"ID": n.ID, "Spec": json.RawMessage(n.Spec), "Generation": n.Generation, "Seen": n.Seen, "Failure": n.Failure, "Ready": n.Applied == cfg.Revision() && n.Failure == "", "Applied": n.Applied, "Desired": cfg.Revision()})
+		rows = append(rows, gin.H{"Health": healthOf(n), "Usage": usageOf(n), "ID": n.ID, "Spec": json.RawMessage(n.Spec), "Generation": n.Generation, "Seen": n.Seen, "Failure": n.Failure, "Ready": n.Applied == cfg.Revision() && n.Failure == "", "Applied": n.Applied, "Desired": cfg.Revision()})
 	}
 	jsonObj(c, gin.H{"nodes": rows, "clients": choices}, nil)
 }
@@ -154,7 +154,7 @@ func AgentSync(c *gin.Context) {
 		c.Status(401)
 		return
 	}
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1024)
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
 	var report fleet.Report
 	if c.ShouldBindJSON(&report) != nil {
 		c.Status(400)
@@ -164,6 +164,9 @@ func AgentSync(c *gin.Context) {
 	err := database.GetDB().Transaction(func(db *gorm.DB) error {
 		var n model.RemoteNode
 		if err := db.Where("token_hash = ?", fleet.Hash([]byte(token))).First(&n).Error; err != nil {
+			return err
+		}
+		if err := recordUsage(db, &n, report.Usage); err != nil {
 			return err
 		}
 		clients, err := nodeClients(db)
@@ -177,6 +180,12 @@ func AgentSync(c *gin.Context) {
 		}
 		reply.Revision = cfg.Revision()
 		fields := map[string]any{"seen": now, "failure": ""}
+		if report.Health != nil {
+			b, _ := json.Marshal(report.Health)
+			fields["health"] = string(b)
+		} else {
+			fields["health"] = ""
+		}
 		if report.Failure != "" {
 			fields["failure"] = "apply failed"
 			if report.Failure == "rollback" {

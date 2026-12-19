@@ -22,7 +22,17 @@ type Config struct {
 	VLESS       []User
 	HY2         []User
 }
+type Bytes struct{ Up, Down int64 }
+type Usage map[uint]Bytes
+type Health struct {
+	Running, StatsOK, CertError bool
+	Expires                     int64
+	// 0 means disabled, -1 means unreachable.
+	ProbeMS int64
+}
 type Report struct {
+	Usage   Usage   `json:",omitempty"`
+	Health  *Health `json:",omitempty"`
 	Applied string
 	Failure string
 }

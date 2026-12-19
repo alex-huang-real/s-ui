@@ -12,4 +12,6 @@ type RemoteNode struct {
 	Published  string `json:"-"`
 	Seen       int64
 	Failure    string
+	Usage      string
+	Health     string
 }

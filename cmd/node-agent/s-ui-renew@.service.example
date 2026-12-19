@@ -1,0 +1,12 @@
+[Unit]
+Description=Renew and stage the HY2 certificate for %i
+After=network-online.target
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/usr/bin/certbot renew --quiet --non-interactive --cert-name %i
+ExecStartPost=/usr/bin/install -m 0640 -o root -g s-ui-agent /etc/letsencrypt/live/%i/fullchain.pem /etc/s-ui-agent/fullchain.pem.new
+ExecStartPost=/usr/bin/install -m 0640 -o root -g s-ui-agent /etc/letsencrypt/live/%i/privkey.pem /etc/s-ui-agent/privkey.pem.new
+ExecStartPost=/usr/bin/mv -f /etc/s-ui-agent/privkey.pem.new /etc/s-ui-agent/privkey.pem
+ExecStartPost=/usr/bin/mv -f /etc/s-ui-agent/fullchain.pem.new /etc/s-ui-agent/fullchain.pem
