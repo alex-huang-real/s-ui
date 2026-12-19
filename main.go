@@ -102,6 +102,23 @@ func checkAgentConfig(r io.Reader, w io.Writer) int {
 }
 
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == "--grants" {
+		if _, err := os.Stat(config.GetDBPath()); err != nil {
+			log.Fatal(err)
+		}
+		if err := database.OpenDB(config.GetDBPath()); err != nil {
+			log.Fatal(err)
+		}
+		if err := service.SwitchAccess(database.GetDB(), os.Args[2]); err != nil {
+			log.Fatal(err)
+		}
+		st, err := service.AccessState(database.GetDB())
+		if err != nil {
+			log.Fatal(err)
+		}
+		log.Printf("grants mode=%s sequence=%d verified", st.Mode, st.ID)
+		return
+	}
 	if len(os.Args) == 3 && os.Args[1] == "--return-handoff" {
 		lock := os.Getenv("SUI_RUNTIME_LOCK")
 		if lock == "" {

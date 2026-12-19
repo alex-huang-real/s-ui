@@ -33,6 +33,10 @@ func seedEveryTable(t *testing.T) {
 		&model.Tokens{UserId: 1, Token: "a-token", Desc: "for the test", Expiry: 0},
 		&model.Stats{DateTime: 1, Resource: "user", Tag: "someone", Direction: true, Traffic: 42},
 		&model.Client{Name: "someone", Enable: true, Config: json.RawMessage(`{}`), Inbounds: json.RawMessage(`[]`), Links: json.RawMessage(`[]`)},
+		&model.AccessServer{Key: "local"},
+		&model.AccessRoute{Key: "local:1", ServerKey: "local", Tag: "in-1"},
+		&model.AccessGrant{ClientID: 1, RouteKey: "local:1"},
+		&model.AccessEvent{Mode: "legacy"},
 		&model.Changes{DateTime: 1, Actor: "admin", Key: "clients", Action: "new", Obj: json.RawMessage(`"someone"`)},
 	}
 	for _, row := range rows {

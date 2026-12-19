@@ -61,7 +61,12 @@ func listNodes(c *gin.Context) {
 		}
 		rows = append(rows, gin.H{"Health": healthOf(n), "Usage": usageOf(n), "ID": n.ID, "Spec": json.RawMessage(n.Spec), "Generation": n.Generation, "Seen": n.Seen, "Failure": n.Failure, "Ready": n.Applied == cfg.Revision() && n.Failure == "", "Applied": n.Applied, "Desired": cfg.Revision()})
 	}
-	jsonObj(c, gin.H{"nodes": rows, "clients": choices}, nil)
+	catalog, err := service.AccessCatalog(db)
+	if err != nil {
+		jsonMsg(c, "", err)
+		return
+	}
+	jsonObj(c, gin.H{"nodes": rows, "clients": choices, "access": catalog}, nil)
 }
 
 func saveNode(c *gin.Context) {
@@ -74,66 +79,68 @@ func saveNode(c *gin.Context) {
 	}
 	var token string
 	err := database.GetDB().Transaction(func(db *gorm.DB) error {
-		var n model.RemoteNode
-		if r.ID != 0 {
-			if err := db.First(&n, r.ID).Error; err != nil {
-				return err
-			}
-			if n.Generation != r.Generation {
-				return errors.New("node changed; refresh first")
-			}
-		}
-		fields := map[string]any{"generation": n.Generation + 1}
-		switch r.Action {
-		case "delete":
-			if n.ID == 0 {
-				return errors.New("node not found")
-			}
-			var s service.NodeSpec
-			cfg, _, err := service.Desired(n, nil, 0)
-			if err != nil || json.Unmarshal([]byte(n.Spec), &s) != nil || s.Enabled || n.Applied != cfg.Revision() || n.Failure != "" {
-				return errors.New("disable node and wait for agent confirmation first")
-			}
-			return db.Delete(&n).Error
-		case "rotate":
-			if n.ID == 0 {
-				return errors.New("node not found")
-			}
-			token = randomSecret()
-			fields["token_hash"] = fleet.Hash([]byte(token))
-			fields["seen"] = 0
-		case "save":
-			if !r.Valid() {
-				return errors.New("invalid name, host, SNI or port")
-			}
-			// The client editor owns assignments. Metadata edits, including
-			// requests from cached node forms, cannot change membership.
-			var existing service.NodeSpec
-			if n.ID != 0 {
-				if err := json.Unmarshal([]byte(n.Spec), &existing); err != nil {
+		return service.AccessMutation(db, "node."+r.Action, func() error {
+			var n model.RemoteNode
+			if r.ID != 0 {
+				if err := db.First(&n, r.ID).Error; err != nil {
 					return err
 				}
+				if n.Generation != r.Generation {
+					return errors.New("node changed; refresh first")
+				}
 			}
-			r.RealityClients = existing.RealityClients
-			r.HYClients = existing.HYClients
-			if r.RealityClients == nil {
-				r.RealityClients = []uint{}
-			}
-			if r.HYClients == nil {
-				r.HYClients = []uint{}
-			}
-			b, _ := json.Marshal(r.NodeSpec)
-			if n.ID == 0 {
+			fields := map[string]any{"generation": n.Generation + 1}
+			switch r.Action {
+			case "delete":
+				if n.ID == 0 {
+					return errors.New("node not found")
+				}
+				var s service.NodeSpec
+				cfg, _, err := service.Desired(n, nil, 0)
+				if err != nil || json.Unmarshal([]byte(n.Spec), &s) != nil || s.Enabled || n.Applied != cfg.Revision() || n.Failure != "" {
+					return errors.New("disable node and wait for agent confirmation first")
+				}
+				return db.Delete(&n).Error
+			case "rotate":
+				if n.ID == 0 {
+					return errors.New("node not found")
+				}
 				token = randomSecret()
-				n = model.RemoteNode{Name: r.Name, Spec: string(b), Seed: randomSecret(), TokenHash: fleet.Hash([]byte(token)), Generation: 1}
-				return db.Create(&n).Error
+				fields["token_hash"] = fleet.Hash([]byte(token))
+				fields["seen"] = 0
+			case "save":
+				if !r.Valid() {
+					return errors.New("invalid name, host, SNI or port")
+				}
+				// The client editor owns assignments. Metadata edits, including
+				// requests from cached node forms, cannot change membership.
+				var existing service.NodeSpec
+				if n.ID != 0 {
+					if err := json.Unmarshal([]byte(n.Spec), &existing); err != nil {
+						return err
+					}
+				}
+				r.RealityClients = existing.RealityClients
+				r.HYClients = existing.HYClients
+				if r.RealityClients == nil {
+					r.RealityClients = []uint{}
+				}
+				if r.HYClients == nil {
+					r.HYClients = []uint{}
+				}
+				b, _ := json.Marshal(r.NodeSpec)
+				if n.ID == 0 {
+					token = randomSecret()
+					n = model.RemoteNode{Name: r.Name, Spec: string(b), Seed: randomSecret(), TokenHash: fleet.Hash([]byte(token)), Generation: 1}
+					return db.Create(&n).Error
+				}
+				fields["spec"] = string(b)
+				fields["name"] = r.Name
+			default:
+				return errors.New("unknown node action")
 			}
-			fields["spec"] = string(b)
-			fields["name"] = r.Name
-		default:
-			return errors.New("unknown node action")
-		}
-		return db.Model(&n).Updates(fields).Error
+			return db.Model(&n).Updates(fields).Error
+		})
 	})
 	if err != nil {
 		jsonMsg(c, "", err)
@@ -185,6 +192,9 @@ func AgentSync(c *gin.Context) {
 		}
 		clients, err := nodeClients(db)
 		if err != nil {
+			return err
+		}
+		if err := service.ProjectRemote(db, &n); err != nil {
 			return err
 		}
 		now := time.Now().Unix()

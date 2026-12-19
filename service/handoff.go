@@ -196,6 +196,7 @@ func SyncLocal(db *gorm.DB, token string, r fleet.Report) (fleet.Response, error
 		reply = fleet.Response{Protocol: fleet.ProtocolVersion, Epoch: h.Epoch, Receipt: (fleet.Ledger{Epoch: h.Epoch, Totals: r.Usage}).Receipt(), Revision: g.Revision(h.Epoch)}
 		h.Seen = time.Now().Unix()
 		h.Failure = ""
+		previous := h.Applied
 		h.Applied = ""
 		if running && r.Applied == reply.Revision && (r.Health == nil || !r.Health.Running || !r.Health.StatsOK) {
 			h.Failure = "statistics unavailable"
@@ -206,6 +207,17 @@ func SyncLocal(db *gorm.DB, token string, r fleet.Report) (fleet.Response, error
 		if r.Applied != reply.Revision || r.Failure != "" {
 			reply.Local = g
 		} else if h.Failure == "" {
+			if previous != r.Applied {
+				st, e := AccessState(tx)
+				if e != nil {
+					return e
+				}
+				if unified(st.Mode) {
+					if e = confirmLocal(tx, g); e != nil {
+						return e
+					}
+				}
+			}
 			h.Applied = r.Applied
 		}
 		return tx.Save(&h).Error

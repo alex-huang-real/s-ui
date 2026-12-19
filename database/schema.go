@@ -31,6 +31,10 @@ func schema() []table {
 		{"stats", &model.Stats{}, copyRows[model.Stats]},
 		{"remote_nodes", &model.RemoteNode{}, copyRows[model.RemoteNode]},
 		{"clients", &model.Client{}, copyRows[model.Client]},
+		{"access_servers", &model.AccessServer{}, copyRows[model.AccessServer]},
+		{"access_routes", &model.AccessRoute{}, copyRows[model.AccessRoute]},
+		{"access_grants", &model.AccessGrant{}, copyRows[model.AccessGrant]},
+		{"access_events", &model.AccessEvent{}, copyRows[model.AccessEvent]},
 		{"changes", &model.Changes{}, copyRows[model.Changes]},
 	}
 }

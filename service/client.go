@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"time"
 
@@ -69,7 +70,7 @@ func (s *ClientService) validateClientName(tx *gorm.DB, client *model.Client) er
 	return nil
 }
 
-func (s *ClientService) Save(tx *gorm.DB, act string, data json.RawMessage, hostname string) ([]uint, error) {
+func (s *ClientService) saveClientRows(tx *gorm.DB, act string, data json.RawMessage, hostname string) ([]uint, error) {
 	var err error
 	var inboundIds []uint
 
@@ -101,6 +102,14 @@ func (s *ClientService) Save(tx *gorm.DB, act string, data json.RawMessage, host
 		}
 		if err = setConfigIdentity(&client); err != nil {
 			return nil, err
+		}
+		if act == "edit" {
+			if client.Id == 0 {
+				return nil, common.NewError("missing client ID")
+			}
+			if err = preserveCredentialBytes(tx, &client); err != nil {
+				return nil, err
+			}
 		}
 		err = s.updateLinksWithFixedInbounds(tx, []*model.Client{&client}, hostname)
 		if err != nil {
@@ -202,6 +211,9 @@ func (s *ClientService) Save(tx *gorm.DB, act string, data json.RawMessage, host
 				return nil, err
 			}
 			if err = setConfigIdentity(client); err != nil {
+				return nil, err
+			}
+			if err = preserveCredentialBytes(tx, client); err != nil {
 				return nil, err
 			}
 			s.preserveServerOwnedFields(tx, client)
@@ -732,6 +744,20 @@ func (s *ClientService) ResetAllClientsTraffic() ([]uint, error) {
 		return nil, err
 	}
 	return inboundIds, nil
+}
+
+// The existing remote KDF consumes raw protocol JSON. A UI round trip may
+// reorder keys even if the credentials were not edited.
+func preserveCredentialBytes(tx *gorm.DB, c *model.Client) error {
+	var old model.Client
+	if err := tx.Select("config").First(&old, c.Id).Error; err != nil {
+		return err
+	}
+	var a, b any
+	if json.Unmarshal(old.Config, &a) == nil && json.Unmarshal(c.Config, &b) == nil && reflect.DeepEqual(a, b) {
+		c.Config = old.Config
+	}
+	return nil
 }
 
 func setConfigIdentity(client *model.Client) error {

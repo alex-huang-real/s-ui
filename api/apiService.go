@@ -427,7 +427,12 @@ func (a *ApiService) ImportDb(c *gin.Context) {
 	before, beforeErr := a.panelAddress()
 	// clearedTls names the cert/key settings the import emptied because this
 	// server cannot load them; the panel comes back on HTTP for those.
-	cleared, err := database.ImportDB(file)
+	validate, err := service.AccessImportValidator(database.GetDB())
+	if err != nil {
+		jsonMsg(c, "", err)
+		return
+	}
+	cleared, err := database.ImportDB(file, validate)
 	if err != nil {
 		jsonMsg(c, "", err)
 		return

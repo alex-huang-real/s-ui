@@ -73,13 +73,30 @@ func GetDb(exclude string) ([]byte, error) {
 		return nil, err
 	}
 
-	for _, t := range schema() {
-		if excluded[t.name] {
-			continue
+	// Capture grants, compatibility rows and version at the same SQLite boundary.
+	if err = db.Transaction(func(snapshot *gorm.DB) error {
+		var stage model.AccessEvent
+		if err := snapshot.Order("id DESC").Limit(1).Find(&stage).Error; err != nil {
+			return err
 		}
-		if err := t.copyRows(db, backupDb); err != nil {
-			return nil, common.NewErrorf("backing up %s: %v", t.name, err)
+		if stage.ID != 0 && stage.Mode != "legacy" {
+			for _, name := range []string{"clients", "inbounds", "tls", "remote_nodes", "access_grants", "access_routes", "access_servers", "access_events"} {
+				if excluded[name] {
+					return errors.New("cannot split an active grant projection across backups")
+				}
+			}
 		}
+		for _, t := range schema() {
+			if excluded[t.name] {
+				continue
+			}
+			if err := t.copyRows(snapshot, backupDb); err != nil {
+				return common.NewErrorf("backing up %s: %v", t.name, err)
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 
 	// Fold the WAL in, or the bytes read below miss whatever is still in it.
@@ -94,10 +111,10 @@ func GetDb(exclude string) ([]byte, error) {
 // ImportDB replaces the live database with the upload and restarts the app.
 // It returns the TLS settings it had to clear because this server cannot load
 // the certificate they point at (see clearUnusableTLS).
-func ImportDB(file multipart.File) ([]string, error) {
+func ImportDB(file multipart.File, checks ...func(*gorm.DB) error) ([]string, error) {
 	importMu.Lock()
 	defer importMu.Unlock()
-	cleared, err := importDB(file)
+	cleared, err := importDB(file, checks...)
 	if err != nil {
 		return nil, err
 	}
@@ -110,7 +127,7 @@ func ImportDB(file multipart.File) ([]string, error) {
 	return cleared, nil
 }
 
-func importDB(file multipart.File) ([]string, error) {
+func importDB(file multipart.File, checks ...func(*gorm.DB) error) ([]string, error) {
 	// Check if the file is a SQLite database
 	isValidDb, err := IsSQLiteDB(file)
 	if err != nil {
@@ -148,7 +165,7 @@ func importDB(file multipart.File) ([]string, error) {
 	// The header check above passes for any SQLite file at all, including a
 	// browser profile. Importing one of those replaces the live database and
 	// then crashes the migration, into a systemd restart loop.
-	if err = validateImport(tempPath); err != nil {
+	if err = validateImport(tempPath, checks...); err != nil {
 		return nil, err
 	}
 
@@ -226,7 +243,7 @@ func closeDBForImport(path string) error {
 
 // validateImport rejects a SQLite file that is not an s-ui database, before it
 // can replace the live one.
-func validateImport(path string) error {
+func validateImport(path string, checks ...func(*gorm.DB) error) error {
 	candidate, err := gorm.Open(sqlite.Open(path), &gorm.Config{Logger: gormlogger.Discard})
 	if err != nil {
 		return common.NewErrorf("Error checking db: %v", err)
@@ -255,6 +272,11 @@ func validateImport(path string) error {
 	}
 	if integrityResult != "ok" {
 		return common.NewErrorf("Database integrity check failed: %s", integrityResult)
+	}
+	for _, check := range checks {
+		if err := check(candidate); err != nil {
+			return err
+		}
 	}
 	return nil
 }

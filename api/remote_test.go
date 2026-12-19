@@ -19,20 +19,24 @@ import (
 )
 
 func TestRemoteLifecycle(t *testing.T) {
-	for _, mode := range []string{"legacy", "controller"} {
+	for _, mode := range []string{"legacy", "controller", "unified"} {
 		t.Run(mode, func(t *testing.T) {
 			var embedded *core.Core
 			if mode == "legacy" {
 				embedded = core.NewCore()
 			}
+			unified := mode == "unified"
+			if unified {
+				mode = "controller"
+			}
 			service.InitRuntime(mode, embedded)
 			defer service.InitRuntime("legacy", nil)
-			testRemoteLifecycle(t)
+			testRemoteLifecycle(t, unified)
 		})
 	}
 }
 
-func testRemoteLifecycle(t *testing.T) {
+func testRemoteLifecycle(t *testing.T, unified bool) {
 	e := loginEngine(t)
 	sub.NewSubHandler(e.Group("/sub"))
 	e.POST("/agent/sync", AgentSync)
@@ -61,6 +65,10 @@ func testRemoteLifecycle(t *testing.T) {
 	db := database.GetDB()
 	for _, n := range []string{"alice", "bob"} {
 		cl := model.Client{Name: n, Enable: true, Config: json.RawMessage("{}"), Inbounds: json.RawMessage("[]"), Links: json.RawMessage(`[{"type":"local","remark":"local","uri":"original-link"}]`), SubToken: n + "-secret"}
+		if unified {
+			cl.Config = json.RawMessage(`{"vless":{"uuid":"original"},"hysteria2":{"password":"secret"}}`)
+			cl.Links = json.RawMessage(`[{"type":"external","remark":"local","uri":"original-link"}]`)
+		}
 		if err := db.Create(&cl).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -82,6 +90,13 @@ func testRemoteLifecycle(t *testing.T) {
 			t.Fatalf("save: %s", r.Body.String())
 		}
 		return result.Obj.Token
+	}
+	if unified {
+		for _, step := range []string{"shadow", "read", "write"} {
+			if err := service.SwitchAccess(db, step); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 	token := save(create)
 	var clientService service.ClientService

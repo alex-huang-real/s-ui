@@ -142,6 +142,56 @@ func TestProcessHandoff(t *testing.T) {
 		}
 	}()
 	wait(func() bool { var h service.LocalHandoff; must(db.First(&h).Error); return h.Applied != "" })
+	migrate := func(step string) {
+		cmd := start(panel, "--grants", step)
+		must(cmd.Wait())
+	}
+	if os.Getenv("SUI_TEST_GRANTS") == "1" {
+		for _, step := range []string{"shadow", "shadow", "check", "read", "write"} {
+			migrate(step)
+		}
+		user := read()
+		must(service.WithRemoteLinks(&user))
+		if string(user.Inbounds) != "[1]" {
+			t.Fatal("confirmed local route missing")
+		}
+		t.Log("P2 switched without changing client or restarting agent")
+		svc := service.InitRuntime("controller", nil)
+		applied := func() string { var h service.LocalHandoff; must(db.First(&h).Error); return h.Applied }
+		original := applied()
+		setRoutes := func(keys string) {
+			st, err := service.AccessState(db)
+			must(err)
+			payload := fmt.Sprintf(`{"id":%d,"name":"alice","enable":true,"config":%s,"links":[],"grantVersion":%d,"grantKeys":%s}`, base.Id, base.Config, st.ID, keys)
+			_, err = svc.Save("clients", "edit", json.RawMessage(payload), "localhost", "test", "127.0.0.1")
+			must(err)
+			if x := read(); x.Up != base.Up || x.Down != base.Down || x.TotalUp != base.TotalUp || x.TotalDown != base.TotalDown {
+				t.Fatal("access edit changed accounting")
+			}
+		}
+		visible := func() bool {
+			c := read()
+			must(service.WithRemoteLinks(&c))
+			return string(c.Inbounds) == "[1]"
+		}
+		setRoutes("[]")
+		if visible() {
+			t.Fatal("revocation not immediate")
+		}
+		wait(func() bool { v := applied(); return v != "" && v != original })
+		if exchange() {
+			t.Fatal("revoked client connected")
+		}
+		setRoutes(`["local:1"]`)
+		if visible() {
+			t.Fatal("unconfirmed route published")
+		}
+		wait(visible)
+		if applied() != original {
+			t.Fatal("changed restored revision")
+		}
+		t.Log("P2 revoked, refused reconnect and republished after confirmation")
+	}
 	kill(cp)
 	wait(exchange)
 	wait(func() bool {
@@ -155,6 +205,10 @@ func TestProcessHandoff(t *testing.T) {
 	cp = start(panel, "--mode", "controller")
 	wait(func() bool { x := read(); return x.Up >= base.Up+65536 && x.Down >= base.Down+65536 })
 	t.Log("replayed offline usage")
+	if os.Getenv("SUI_TEST_GRANTS") == "1" {
+		migrate("check")
+		migrate("rollback")
+	}
 	kill(cp)
 	wait(exchange)
 	seal()

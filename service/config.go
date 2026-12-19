@@ -389,9 +389,8 @@ func (s *ConfigService) CheckOutbound(tag string, link string) core.CheckOutboun
 	return corePtr.CheckOutbound(tag, link)
 }
 
-func (s *ConfigService) Save(obj string, act string, data json.RawMessage, initUsers string, loginUser string, hostname string) ([]string, error) {
-	var err error
-	var objs []string = []string{obj}
+func (s *ConfigService) Save(obj string, act string, data json.RawMessage, initUsers string, loginUser string, hostname string) (objs []string, err error) {
+	objs = []string{obj}
 	// Set when the config object changed. The restart waits for the commit, or
 	// a later rollback leaves the core running a config that was never saved.
 	var restartWith json.RawMessage
@@ -410,6 +409,8 @@ func (s *ConfigService) Save(obj string, act string, data json.RawMessage, initU
 			return
 		}
 		if cErr := tx.Commit().Error; cErr != nil {
+			err = cErr
+			objs = nil
 			logger.Error("failed to commit config save: ", cErr)
 			return
 		}
@@ -458,10 +459,10 @@ func (s *ConfigService) Save(obj string, act string, data json.RawMessage, initU
 			}
 		}
 	case "tls":
-		err = s.TlsService.Save(tx, act, data, hostname)
+		err = AccessMutation(tx, "tls."+act, func() error { return s.TlsService.Save(tx, act, data, hostname) })
 		objs = append(objs, "clients", "inbounds")
 	case "inbounds":
-		err = s.InboundService.Save(tx, act, data, initUsers, hostname)
+		err = AccessMutation(tx, "inbounds."+act, func() error { return s.InboundService.Save(tx, act, data, initUsers, hostname) })
 		objs = append(objs, "clients")
 	case "outbounds":
 		err = s.OutboundService.Save(tx, act, data)

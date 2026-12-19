@@ -46,6 +46,8 @@ func (s *SubHandler) serveSubscription(c *gin.Context) {
 	}
 	if err := service.WithRemoteLinks(client); err != nil {
 		logger.Warning("remote subscriptions unavailable")
+		c.Status(http.StatusServiceUnavailable)
+		return
 	}
 	s.subs(c, client)
 }

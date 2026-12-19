@@ -321,6 +321,13 @@ func (s *InboundService) addUsers(db *gorm.DB, inboundJson []byte, inboundId uin
 	}
 
 	condition := fmt.Sprintf("%d IN (SELECT json_each.value FROM json_each(CAST(clients.inbounds AS TEXT)))", inboundId)
+	state, e := AccessState(db)
+	if e != nil {
+		return nil, e
+	}
+	if unified(state.Mode) {
+		condition = fmt.Sprintf("clients.id IN (SELECT client_id FROM access_grants WHERE route_key='local:%d') AND (expiry<=0 OR expiry>unixepoch()) AND (volume<=0 OR up+down<volume)", inboundId)
+	}
 	inbound["users"], err = s.fetchUsers(db, inboundType, condition, nil, inbound)
 	if err != nil {
 		return nil, err

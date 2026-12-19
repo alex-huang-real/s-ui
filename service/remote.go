@@ -18,6 +18,7 @@ import (
 	"github.com/alireza0/s-ui/database"
 	"github.com/alireza0/s-ui/database/model"
 	"github.com/alireza0/s-ui/internal/fleet"
+	"gorm.io/gorm"
 )
 
 type NodeSpec struct {
@@ -108,11 +109,38 @@ func Desired(n model.RemoteNode, clients []model.Client, now int64) (fleet.Confi
 // Keep links transient. Saving them in clients.links would leak them across
 // assignment changes and could turn a subscription read into a persistent edit.
 func WithRemoteLinks(c *model.Client) error {
+	db := database.GetDB()
+	st, err := AccessState(db)
+	if err != nil {
+		return err
+	}
+	if !unified(st.Mode) {
+		return appendPublished(db, c, false)
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		var current model.Client
+		if err := tx.First(&current, c.Id).Error; err != nil {
+			return err
+		}
+		if current.Name != c.Name || current.SubToken != c.SubToken || !current.Enable {
+			return fmt.Errorf("subscription changed")
+		}
+		if err := filterLocal(tx, &current); err != nil {
+			return err
+		}
+		if err := appendPublished(tx, &current, true); err != nil {
+			return err
+		}
+		*c = current
+		return nil
+	})
+}
+func appendPublished(db *gorm.DB, c *model.Client, strict bool) error {
 	if !eligible(*c, time.Now().Unix()) {
 		return nil
 	}
 	var nodes []model.RemoteNode
-	if err := database.GetDB().Where("published <> ''").Order("id").Find(&nodes).Error; err != nil {
+	if err := db.Where("published <> ''").Order("id").Find(&nodes).Error; err != nil {
 		return err
 	}
 	var extra []PublishedLink
@@ -122,7 +150,21 @@ func WithRemoteLinks(c *model.Client) error {
 		if json.Unmarshal([]byte(n.Spec), &s) != nil || !s.Enabled || json.Unmarshal([]byte(n.Published), &published) != nil {
 			continue
 		}
+		var expected Publication
+		if strict {
+			if err := ProjectRemote(db, &n); err != nil {
+				return err
+			}
+			_, pub, err := Desired(n, []model.Client{*c}, time.Now().Unix())
+			if err != nil {
+				return err
+			}
+			expected = pub
+		}
 		for _, link := range published[c.Id] {
+			if strict && !slices.Contains(expected[c.Id], link) {
+				continue
+			}
 			if (strings.HasPrefix(link.URI, "vless://") && slices.Contains(s.RealityClients, c.Id)) ||
 				(strings.HasPrefix(link.URI, "hysteria2://") && slices.Contains(s.HYClients, c.Id)) {
 				extra = append(extra, link)

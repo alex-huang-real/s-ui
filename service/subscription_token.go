@@ -20,7 +20,22 @@ type ClientSubscription struct {
 
 func (s *ClientService) GetSubscription(id uint) (ClientSubscription, error) {
 	var client model.Client
-	err := database.GetDB().Select("name", "sub_token", "links").First(&client, id).Error
+	db := database.GetDB()
+	st, err := AccessState(db)
+	if err != nil {
+		return ClientSubscription{}, err
+	}
+	if unified(st.Mode) {
+		if err = db.First(&client, id).Error; err == nil {
+			if client.Enable {
+				err = WithRemoteLinks(&client)
+			} else {
+				client.Links = json.RawMessage("[]")
+			}
+		}
+	} else {
+		err = db.Select("name", "sub_token", "links").First(&client, id).Error
+	}
 	return ClientSubscription{Name: client.Name, SubToken: client.SubToken, Links: client.Links}, err
 }
 
