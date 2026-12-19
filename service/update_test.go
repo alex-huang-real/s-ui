@@ -224,7 +224,7 @@ func TestReleaseAssetRedirect(t *testing.T) {
 		"https://release-assets.githubusercontent.com/github-production-release-asset/example":   true,
 		"https://github.com/alireza0/s-ui/releases/download/v1.6.8/SHA256SUMS":                   false,
 		"http://release-assets.githubusercontent.com/example":                                    false,
-		"https://example.com/package": false,
+		"https://example.com/package":                                                            false,
 	} {
 		req, err := http.NewRequest(http.MethodGet, url, nil)
 		if err != nil {
