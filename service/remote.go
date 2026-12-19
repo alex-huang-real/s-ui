@@ -18,6 +18,7 @@ import (
 	"github.com/alireza0/s-ui/database"
 	"github.com/alireza0/s-ui/database/model"
 	"github.com/alireza0/s-ui/internal/fleet"
+	"github.com/alireza0/s-ui/logger"
 	"gorm.io/gorm"
 )
 
@@ -141,6 +142,12 @@ func appendPublished(db *gorm.DB, c *model.Client, strict bool) error {
 	}
 	var nodes []model.RemoteNode
 	if err := db.Where("published <> ''").Order("id").Find(&nodes).Error; err != nil {
+		if !strict {
+			if logger.GetLogger() != nil {
+				logger.Warning("Remote publications unavailable, serving legacy links only")
+			}
+			return nil
+		}
 		return err
 	}
 	var extra []PublishedLink

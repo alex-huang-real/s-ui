@@ -35,7 +35,7 @@ func AccessImportValidator(live *gorm.DB) (func(*gorm.DB) error, error) {
 		}
 		if (current.Mode == "" || current.Mode == "legacy") && (state.Mode == "" || state.Mode == "legacy") {
 			if candidate.Migrator().HasTable(&model.RemoteNode{}) {
-				_, err = legacyGraph(candidate)
+				_, err = buildLegacyGraph(candidate, true)
 			}
 			return err
 		}

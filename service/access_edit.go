@@ -79,11 +79,24 @@ func (s *ClientService) Save(tx *gorm.DB, act string, data json.RawMessage, host
 				return e
 			}
 		}
+		resets := map[uint]bool{}
 		seen := map[uint]bool{}
 		for i, raw := range rows {
 			var edit accessEdit
 			if e = json.Unmarshal(raw, &edit); e != nil {
 				return e
+			}
+			if act == "edit" || act == "editbulk" {
+				if edit.ID == 0 || seen[edit.ID] {
+					return errors.New("invalid or duplicate client")
+				}
+				seen[edit.ID] = true
+			}
+			if edit.ResetUsage {
+				if edit.RemoteOnly || (act != "edit" && act != "editbulk") {
+					return errors.New("invalid usage reset")
+				}
+				resets[edit.ID] = true
 			}
 			if edit.GrantChoices != nil {
 				if edit.GrantKeys != nil || st.Mode != "write" {
@@ -110,12 +123,7 @@ func (s *ClientService) Save(tx *gorm.DB, act string, data json.RawMessage, host
 			if edit.RemoteOnly || len(edit.RemoteAccess) > 0 {
 				return errors.New("conflicting grant formats")
 			}
-			if act == "edit" || act == "editbulk" {
-				if edit.ID == 0 || seen[edit.ID] {
-					return errors.New("invalid or duplicate client")
-				}
-				seen[edit.ID] = true
-			} else if edit.ID != 0 {
+			if act != "edit" && act != "editbulk" && edit.ID != 0 {
 				return errors.New("new clients cannot supply an ID")
 			}
 			local := []uint{}
@@ -134,19 +142,6 @@ func (s *ClientService) Save(tx *gorm.DB, act string, data json.RawMessage, host
 			if e = json.Unmarshal(raw, &fields); e != nil {
 				return e
 			}
-			// Legacy forms signal a manual reset with two zero counters. An
-			// exact access edit may omit both fields or have opened before
-			// the first sample. Only an explicit reset may drain the period.
-			if edit.ID != 0 {
-				var counters model.Client
-				if !edit.ResetUsage {
-					if e = tx.Select("up,down").First(&counters, edit.ID).Error; e != nil {
-						return e
-					}
-				}
-				fields["up"], _ = json.Marshal(counters.Up)
-				fields["down"], _ = json.Marshal(counters.Down)
-			}
 			fields["inbounds"], _ = json.Marshal(local)
 			rows[i], _ = json.Marshal(fields)
 			edits = append(edits, edit)
@@ -161,7 +156,7 @@ func (s *ClientService) Save(tx *gorm.DB, act string, data json.RawMessage, host
 				data = rows[0]
 			}
 		}
-		ids, e = s.saveClientRows(tx, act, data, host)
+		ids, e = s.saveClientRows(tx, act, data, host, resets)
 		if e != nil {
 			return e
 		}

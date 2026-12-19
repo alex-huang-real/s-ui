@@ -4,11 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"reflect"
 	"slices"
 	"time"
 
 	"github.com/alireza0/s-ui/database/model"
+	"github.com/alireza0/s-ui/logger"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -74,6 +76,12 @@ func storedGraph(tx *gorm.DB) (accessGraph, error) {
 // Never infer a remote permission from another route, including for disabled
 // clients. Credentials are referenced, not re-encoded (remote derivation uses raw JSON).
 func legacyGraph(tx *gorm.DB) (accessGraph, error) {
+	return buildLegacyGraph(tx, false)
+}
+
+// Only legacy restore can retain remote credentials derived without a local protocol entry.
+func buildLegacyGraph(tx *gorm.DB, restoring bool) (accessGraph, error) {
+	warned := false
 	g := graph()
 	var clients []model.Client
 	var ins []model.Inbound
@@ -125,8 +133,20 @@ func legacyGraph(tx *gorm.DB) (accessGraph, error) {
 		}
 		if proto == "vless" || proto == "hysteria2" {
 			var u struct{ Name, UUID, Password string }
-			if json.Unmarshal(cfg[proto], &u) != nil || proto == "vless" && u.UUID == "" || proto == "hysteria2" && u.Password == "" || r.LocalID != 0 && u.Name != c.Name {
-				return fmt.Errorf("missing or mismatched credential %d/%s", id, key)
+			decodeErr := json.Unmarshal(cfg[proto], &u)
+			if decodeErr != nil || proto == "vless" && u.UUID == "" || proto == "hysteria2" && u.Password == "" || r.LocalID != 0 && u.Name != c.Name {
+				if !restoring || r.LocalID != 0 || (len(cfg[proto]) != 0 && decodeErr != nil) {
+					return fmt.Errorf("missing or mismatched credential %d/%s", id, key)
+				}
+				if !warned {
+					const warning = "Legacy remote credentials require review before access migration"
+					if logger.GetLogger() != nil {
+						logger.Warning(warning)
+					} else {
+						log.Print(warning)
+					}
+					warned = true
+				}
 			}
 		}
 		g.grants[p] = model.AccessGrant{ClientID: id, RouteKey: key, Position: pos}

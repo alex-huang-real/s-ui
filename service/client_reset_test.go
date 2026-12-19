@@ -164,7 +164,9 @@ func TestEditDoesNotRollBackTraffic(t *testing.T) {
 		Down:   200,
 		Desc:   "edited",
 	}
-	s.preserveServerOwnedFields(db, stale)
+	if err := s.preserveServerOwnedFields(db, stale, false); err != nil {
+		t.Fatal(err)
+	}
 
 	if stale.Up != 1500 || stale.Down != 2500 {
 		t.Errorf("stale form values were not replaced: up=%d down=%d, want 1500/2500", stale.Up, stale.Down)
@@ -219,7 +221,9 @@ func TestResetUsageThroughTheClientForm(t *testing.T) {
 		Up:     0,
 		Down:   0,
 	}
-	s.preserveServerOwnedFields(db, reset)
+	if err := s.preserveServerOwnedFields(db, reset, true); err != nil {
+		t.Fatal(err)
+	}
 
 	if reset.Up != 0 || reset.Down != 0 {
 		t.Errorf("reset was discarded: up=%d down=%d, want 0/0", reset.Up, reset.Down)
@@ -258,7 +262,9 @@ func TestResetUsageCountsTrafficArrivingWhileOpen(t *testing.T) {
 		TotalUp:   1_500,
 		TotalDown: 1_000,
 	}
-	s.preserveServerOwnedFields(db, reset)
+	if err := s.preserveServerOwnedFields(db, reset, true); err != nil {
+		t.Fatal(err)
+	}
 
 	if reset.TotalUp != 3_500 || reset.TotalDown != 9_000 {
 		t.Errorf("totals = %d/%d, want 3500/9000", reset.TotalUp, reset.TotalDown)
