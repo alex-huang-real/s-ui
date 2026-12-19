@@ -113,13 +113,24 @@ func uniqueOutboundTag(tag string, taken map[string]bool) string {
 	}
 }
 
-// nodeRemark is the remark node names are prefixed with: the client's own, or
-// none when the subRemarkPrefix setting turns the prefix off.
+// nodeRemark is the remark node names are prefixed with: the local node name
+// when configured, combined with the client's remark if subRemarkPrefix is on.
 func nodeRemark(settings *service.SettingService, client *model.Client) string {
-	if !settings.SubRemarkPrefix(database.GetDB()) {
-		return ""
+	db := database.GetDB()
+	localName := ""
+	if st, err := service.LocalNodeStatus(db); err == nil {
+		localName = st.Name
 	}
-	return client.Remark
+	if !settings.SubRemarkPrefix(db) {
+		return localName
+	}
+	if localName == "" {
+		return client.Remark
+	}
+	if client.Remark == "" {
+		return localName
+	}
+	return client.Remark + "-" + localName
 }
 
 func (j *JsonService) getInbounds(client *model.Client) ([]*model.Inbound, error) {

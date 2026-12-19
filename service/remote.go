@@ -56,6 +56,7 @@ type PublishedLink struct {
 	Type   string `json:"type"`
 	Remark string `json:"remark"`
 	URI    string `json:"uri"`
+	Remote bool   `json:"remote,omitempty"`
 }
 type Publication map[uint][]PublishedLink
 
@@ -110,8 +111,8 @@ func Desired(n model.RemoteNode, clients []model.Client, now int64) (fleet.Confi
 			return cfg, nil, fmt.Errorf("invalid client %d", c.Id)
 		}
 		add := func(proto, uri string) {
-			tag := fmt.Sprintf("remote-%d-%s-%s", n.ID, s.Name, proto)
-			pub[c.Id] = append(pub[c.Id], PublishedLink{"external", tag, uri + "#" + tag})
+			tag := fmt.Sprintf("%s-%s", s.Name, proto)
+			pub[c.Id] = append(pub[c.Id], PublishedLink{Type: "external", Remark: tag, URI: uri + "#" + tag, Remote: true})
 		}
 		if slices.Contains(s.RealityClients, c.Id) {
 			b := derive("vless/" + id + "/" + string(creds["vless"]))[:16]
@@ -120,7 +121,7 @@ func Desired(n model.RemoteNode, clients []model.Client, now int64) (fleet.Confi
 			uuid := fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:])
 			cfg.VLESS = append(cfg.VLESS, fleet.User{Name: id, Password: uuid})
 			q := url.Values{"type": {"tcp"}, "security": {"reality"}, "pbk": {enc(key.PublicKey().Bytes())}, "sid": {cfg.ShortID}, "fp": {"chrome"}, "sni": {s.SNI}, "flow": {"xtls-rprx-vision"}}
-			add("reality", fmt.Sprintf("vless://%s@%s:%d?%s", uuid, s.Host, s.RealityPort, q.Encode()))
+			add("vless-reality", fmt.Sprintf("vless://%s@%s:%d?%s", uuid, s.Host, s.RealityPort, q.Encode()))
 		}
 		if slices.Contains(s.HYClients, c.Id) {
 			pw := enc(derive("hy2/" + id + "/" + string(creds["hysteria2"])))
@@ -144,7 +145,7 @@ func Desired(n model.RemoteNode, clients []model.Client, now int64) (fleet.Confi
 				}
 				uri = fmt.Sprintf("hysteria2://%s@%s:%d?%s", pw, s.Host, s.HYPort, q.Encode())
 			}
-			add("hy2", uri)
+			add("hysteria2", uri)
 		}
 	}
 	return cfg, pub, nil

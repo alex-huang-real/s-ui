@@ -17,10 +17,18 @@ func uniqueTags(outbounds []map[string]any, tags []string, taken map[string]bool
 
 // Use only the current subscription's generated candidates. Template proxies
 // stay available for manual selection but never silently become failover exits.
-func applyFailover(output map[string]any, tags []string, p service.SubscriptionPolicy) {
+func applyFailover(output map[string]any, tags []string, p service.SubscriptionPolicy, remoteFlags ...[]bool) {
+	var flags []bool
+	if len(remoteFlags) > 0 && len(remoteFlags[0]) == len(tags) {
+		flags = remoteFlags[0]
+	}
 	var primary, backup []string
-	for _, tag := range tags {
-		if strings.HasPrefix(tag, "remote-") == p.RemoteFirst {
+	for i, tag := range tags {
+		isRemote := strings.HasPrefix(tag, "remote-")
+		if flags != nil {
+			isRemote = flags[i]
+		}
+		if isRemote == p.RemoteFirst {
 			primary = append(primary, tag)
 		} else {
 			backup = append(backup, tag)

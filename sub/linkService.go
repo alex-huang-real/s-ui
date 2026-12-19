@@ -13,6 +13,7 @@ type Link struct {
 	Type   string `json:"type"`
 	Remark string `json:"remark"`
 	Uri    string `json:"uri"`
+	Remote bool   `json:"remote,omitempty"`
 }
 
 type LinkService struct {
@@ -46,18 +47,25 @@ func (s *LinkService) GetExternalOutbounds(linkJson *json.RawMessage) ([]map[str
 }
 
 func (s *LinkService) GetExternalOutboundsForClash(linkJson *json.RawMessage) ([]map[string]interface{}, []string) {
-	return s.getExternalOutbounds(linkJson, true)
+	outbounds, tags, _ := s.getExternalOutboundsWithSource(linkJson, true)
+	return outbounds, tags
 }
 
 func (s *LinkService) getExternalOutbounds(linkJson *json.RawMessage, forClash bool) ([]map[string]interface{}, []string) {
+	outbounds, tags, _ := s.getExternalOutboundsWithSource(linkJson, forClash)
+	return outbounds, tags
+}
+
+func (s *LinkService) getExternalOutboundsWithSource(linkJson *json.RawMessage, forClash bool) ([]map[string]interface{}, []string, []bool) {
 	links := []Link{}
 	err := json.Unmarshal(*linkJson, &links)
 	if err != nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 
 	var outbounds []map[string]interface{}
 	var tags []string
+	var remoteFlags []bool
 	parseOutbound := util.GetOutbound
 	parseSub := util.GetExternalSub
 	if forClash {
@@ -72,6 +80,7 @@ func (s *LinkService) getExternalOutbounds(linkJson *json.RawMessage, forClash b
 			if err == nil && outbound != nil && len(tag) > 0 {
 				outbounds = append(outbounds, *outbound)
 				tags = append(tags, tag)
+				remoteFlags = append(remoteFlags, link.Remote || strings.HasPrefix(tag, "remote-"))
 			}
 		case "sub":
 			subOutbounds, err := parseSub(link.Uri)
@@ -83,6 +92,7 @@ func (s *LinkService) getExternalOutbounds(linkJson *json.RawMessage, forClash b
 				if tag, _ := outbound["tag"].(string); len(tag) > 0 {
 					outbounds = append(outbounds, outbound)
 					tags = append(tags, tag)
+					remoteFlags = append(remoteFlags, false)
 				}
 			}
 		}
@@ -101,7 +111,7 @@ func (s *LinkService) getExternalOutbounds(linkJson *json.RawMessage, forClash b
 		}
 	}
 
-	return outbounds, tags
+	return outbounds, tags, remoteFlags
 }
 
 func (s *LinkService) addClientInfo(uri string, clientInfo string) string {

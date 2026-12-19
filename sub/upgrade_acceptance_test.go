@@ -209,7 +209,7 @@ func checkSnapshotSubscriptions(t *testing.T) {
 	for i, c := range active {
 		for _, f := range []string{"clash", "json"} {
 			code, b := get(c, c.SubToken, f)
-			if code != 200 || strings.Contains(string(b), "remote-101-test") != (i == 0) {
+			if code != 200 || strings.Contains(string(b), "test-vless-reality") != (i == 0) {
 				t.Fatal("wrong assignment")
 			}
 			if hits := foreign(b, c.Id); hits > 0 {

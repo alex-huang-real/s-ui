@@ -83,16 +83,18 @@ func (s *ClashService) getClash(client *model.Client) (*string, []string, error)
 		return nil, nil, err
 	}
 
-	extOutbounds, extTags := s.LinkService.GetExternalOutboundsForClash(&client.Links)
+	localCount := len(*outbounds)
+	extOutbounds, extTags, extRemote := s.LinkService.getExternalOutboundsWithSource(&client.Links, true)
 	*outbounds = append(*outbounds, extOutbounds...)
 	*outTags = append(*outTags, extTags...)
+	remoteFlags := append(make([]bool, localCount), extRemote...)
 
 	basicConfig, err := s.getClashConfig()
 	if err != nil || len(basicConfig) == 0 {
 		basicConfig = basicClashConfig
 	}
 
-	resultStr, err := s.ConvertToClashMeta(outbounds, basicConfig)
+	resultStr, err := s.convertToClashMeta(outbounds, basicConfig, remoteFlags)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -113,6 +115,10 @@ func (s *ClashService) getClashConfig() (string, error) {
 }
 
 func (s *ClashService) ConvertToClashMeta(outbounds *[]map[string]interface{}, basicConfig string) (string, error) {
+	return s.convertToClashMeta(outbounds, basicConfig, nil)
+}
+
+func (s *ClashService) convertToClashMeta(outbounds *[]map[string]interface{}, basicConfig string, remoteFlags []bool) (string, error) {
 	var proxies []interface{}
 	proxyTags := make([]string, 0)
 	defaultUdp, _ := s.SettingService.GetSubClashUdp()
@@ -460,7 +466,7 @@ func (s *ClashService) ConvertToClashMeta(outbounds *[]map[string]interface{}, b
 	}
 
 	if policy.Enabled && len(proxyTags) > 0 {
-		applyFailover(output, proxyTags, policy)
+		applyFailover(output, proxyTags, policy, remoteFlags)
 	}
 	result, err := yaml.Marshal(output)
 	if err != nil {
