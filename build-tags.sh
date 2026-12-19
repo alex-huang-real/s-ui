@@ -46,9 +46,15 @@ ldflags_for() {
             return 1
             ;;
     esac
-    if [ "${GITHUB_REF_TYPE:-}" = tag ] &&
-       printf '%s\n' "${GITHUB_REF_NAME:-}" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+-subtoken\.[1-9][0-9]*$'; then
-        flags="$flags -X github.com/alireza0/s-ui/config.releaseTag=$GITHUB_REF_NAME"
+    release_tag=${SUI_RELEASE_TAG:-}
+    if [ "${GITHUB_REF_TYPE:-}" = tag ]; then
+        release_tag=${GITHUB_REF_NAME:-}
+    elif [ -z "$release_tag" ] && [ "${GITHUB_REF_NAME:-}" = feature/multi-node ]; then
+        release_tag=v1.6.10-multi-node.1
+    fi
+    if [ -n "$release_tag" ] &&
+       printf '%s\n' "$release_tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+-[A-Za-z0-9]+(-[A-Za-z0-9]+)*\.[1-9][0-9]*$'; then
+        flags="$flags -X github.com/alireza0/s-ui/config.releaseTag=$release_tag"
     fi
     printf '%s\n' "$flags"
 }

@@ -5,7 +5,7 @@ green='\033[0;32m'
 yellow='\033[0;33m'
 plain='\033[0m'
 readonly SUI_RELEASE_REPOSITORY='alex-huang-real/s-ui'
-readonly SUI_RELEASE_TAG_PATTERN='^v[0-9]+\.[0-9]+\.[0-9]+-subtoken\.[1-9][0-9]*$'
+readonly SUI_RELEASE_TAG_PATTERN='^v[0-9]+\.[0-9]+\.[0-9]+-[A-Za-z0-9]+(-[A-Za-z0-9]+)*\.[1-9][0-9]*$'
 
 function LOGD() {
     echo -e "${yellow}[DEG] $* ${plain}"
@@ -92,7 +92,19 @@ before_show_menu() {
 # GitHub's /latest endpoint omits the prereleases built by the release workflow.
 # Read the fork's release list and sort the custom tags by version and revision.
 latest_tag() {
-    local page=1 releases count selected tag tags=
+    local page=1 releases count selected tag tags= current channel=multi-node
+    if [[ -x /usr/local/s-ui/sui ]]; then
+        current=$(/usr/local/s-ui/sui -v | awk '$1=="S-UI" && $2=="Release" {print $3;exit}')
+        if [[ "$current" =~ $SUI_RELEASE_TAG_PATTERN ]]; then
+            channel=${current#*-}
+            channel=${channel%.*}
+        elif [[ -z "$current" ]]; then
+            channel=subtoken
+        else
+            echo "Cannot identify installed update channel." >&2
+            return 1
+        fi
+    fi
     command -v jq >/dev/null 2>&1 || {
         echo "找不到 jq，无法读取 $SUI_RELEASE_REPOSITORY 的定制版 Release。请先安装 jq。" >&2
         return 1
@@ -112,12 +124,12 @@ latest_tag() {
         if (( count < 100 )); then break; fi
         page=$((page + 1))
     done
-    if ! tag=$(jq -Rser '
-        split("\n") | map(select(length > 0))
-        | map({tag: ., version: (ltrimstr("v") | split("-subtoken.") | join(".") | split(".") | map(tonumber))})
+    if ! tag=$(jq -Rser --arg channel "$channel" '
+        split("\n") | map(select((split("-") | .[1:] | join("-") | split(".")[0]) == $channel))
+        | map({tag: ., version: (ltrimstr("v") | split("-\($channel).") | join(".") | split(".") | map(tonumber))})
         | max_by(.version) | .tag // empty
     ' <<< "$tags"); then
-        echo "$SUI_RELEASE_REPOSITORY 未找到已发布的订阅 Token 定制版（例如 v1.6.8-subtoken.1），更新已中止。" >&2
+        echo "$SUI_RELEASE_REPOSITORY 未找到当前渠道 $channel 的已发布版本，更新已中止。" >&2
         return 1
     fi
     printf '%s\n' "$tag"
@@ -175,7 +187,7 @@ update() {
 }
 
 custom_version() {
-    echo "Enter a custom release tag (for example, v1.6.8-subtoken.1):"
+    echo "Enter a custom release tag (for example, v1.6.10-multi-node.1):"
     read panel_version
 
     if ! [[ "$panel_version" =~ $SUI_RELEASE_TAG_PATTERN ]]; then

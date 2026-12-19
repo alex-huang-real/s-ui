@@ -23,6 +23,10 @@ func TestIsNewerVersion(t *testing.T) {
 		{"v1.7.0", "1.6.6", true},
 		{"1.10.0", "1.9.9", true},
 		{"1.6.6", "1.6.6", false},
+		{"v1.6.10-multi-node.10", "1.6.10-multi-node.9", true},
+		{"v1.6.10-multi-node.1", "1.6.10-multi-node.1", false},
+		{"v9.0.0-subtoken.9", "1.6.10-multi-node.1", false},
+		{"v1.6.10-multi-node.01", "1.6.10-multi-node.1", false},
 		{"1.6.5", "1.6.6", false},
 		{"1.6.6.1", "1.6.6", true},
 		{"1.6", "1.6.0", false},
@@ -127,6 +131,7 @@ func TestFetchLatestCustomRelease(t *testing.T) {
 	}
 	stockOnly := []releaseFixture{
 		makeRelease("v1.6.8", false, published),
+		makeRelease("v9.1.0-multi-node.2", false, published),
 		makeRelease("v7.0.0-subtoken.10", true, published),
 		makeRelease("v8.0.0-subtoken.1", false, ""),
 	}
@@ -169,7 +174,14 @@ func TestFetchLatestCustomRelease(t *testing.T) {
 				}
 				return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(string(body)))}, nil
 			})}
-			tag, err := fetchLatestRelease(client)
+			if tt.name == "ignores ordinary releases and drafts" {
+				tag, err := fetchLatestRelease(client, "multi-node")
+				if err != nil || tag != "v9.1.0-multi-node.2" {
+					t.Fatalf("wrong channel: %q %v", tag, err)
+				}
+				requests = 0
+			}
+			tag, err := fetchLatestRelease(client, "subtoken")
 			if tag != tt.tag || (err != nil) != tt.wantError || requests != len(tt.pages) {
 				t.Fatalf("release %q, error %v, requests %d", tag, err, requests)
 			}
@@ -182,8 +194,10 @@ func TestCustomReleaseUpgradeStatus(t *testing.T) {
 		name, tag, current, status, upgradeError string
 		lookupError                              error
 	}{
-		{name: "no release", current: "1.6.8", status: updateNoRelease, upgradeError: "no published subscription-token release"},
-		{name: "stock tag", tag: "v1.6.8", current: "1.6.8", status: updateNoRelease, upgradeError: "no published subscription-token release"},
+		{name: "wrong channel", current: "1.6.10-multi-node.1", tag: "v2.0.0-subtoken.2", status: updateNoRelease, upgradeError: "no published release for the current channel"},
+		{name: "same channel", current: "1.6.10-multi-node.1", tag: "v1.6.10-multi-node.2", status: updateAvailable},
+		{name: "no release", current: "1.6.8", status: updateNoRelease, upgradeError: "no published release for the current channel"},
+		{name: "stock tag", tag: "v1.6.8", current: "1.6.8", status: updateNoRelease, upgradeError: "no published release for the current channel"},
 		{name: "lookup error", current: "1.6.8", status: updateCheckFailed, upgradeError: "unable to check", lookupError: errors.New("offline")},
 		{name: "up to date", tag: "v1.6.8-subtoken.2", current: "1.6.8-subtoken.2", status: updateCurrent, upgradeError: "already on the latest"},
 		{name: "new revision", tag: "v1.6.8-subtoken.2", current: "1.6.8-subtoken.1", status: updateAvailable},
@@ -210,7 +224,7 @@ func TestReleaseAssetRedirect(t *testing.T) {
 		"https://release-assets.githubusercontent.com/github-production-release-asset/example":   true,
 		"https://github.com/alireza0/s-ui/releases/download/v1.6.8/SHA256SUMS":                   false,
 		"http://release-assets.githubusercontent.com/example":                                    false,
-		"https://example.com/package":                                                            false,
+		"https://example.com/package": false,
 	} {
 		req, err := http.NewRequest(http.MethodGet, url, nil)
 		if err != nil {

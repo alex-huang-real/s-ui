@@ -115,7 +115,7 @@ func (s *UpdateService) Upgrade() error {
 func (info UpdateInfo) canUpgrade() error {
 	switch info.Status {
 	case updateNoRelease:
-		return common.NewError("no published subscription-token release found in ", releaseRepository)
+		return common.NewError("no published release for the current channel found in ", releaseRepository)
 	case updateCheckFailed:
 		return common.NewError("unable to check for a custom release in ", releaseRepository)
 	}

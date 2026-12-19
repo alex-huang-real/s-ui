@@ -6,10 +6,10 @@ yellow='\033[0;33m'
 plain='\033[0m'
 
 readonly SUI_RELEASE_REPOSITORY='alex-huang-real/s-ui'
-readonly SUI_RELEASE_TAG_PATTERN='^v[0-9]+\.[0-9]+\.[0-9]+-subtoken\.[1-9][0-9]*$'
+readonly SUI_RELEASE_TAG_PATTERN='^v[0-9]+\.[0-9]+\.[0-9]+-[A-Za-z0-9]+(-[A-Za-z0-9]+)*\.[1-9][0-9]*$'
 
 if ! [[ "${1:-}" =~ $SUI_RELEASE_TAG_PATTERN ]]; then
-    printf 'Pass a published custom release tag from %s, for example v1.6.8-subtoken.1.\n' "$SUI_RELEASE_REPOSITORY" >&2
+    printf 'Pass a published custom release tag from %s, for example v1.6.10-multi-node.1.\n' "$SUI_RELEASE_REPOSITORY" >&2
     exit 1
 fi
 
@@ -21,7 +21,7 @@ cur_dir=$(pwd)
 # The installer speaks the six languages of the panel UI:
 #   en (default), fa, ru, vi, zhcn, zhtw
 # Pick one with the SUI_LANG environment variable, e.g.
-#   SUI_LANG=fa bash install.sh v1.6.8-subtoken.1
+#   SUI_LANG=fa bash install.sh v1.6.10-multi-node.1
 # When SUI_LANG is unset the system $LANG is used as a hint.
 #
 # Messages are stored in flat variables (MSG_<lang>_<key>) and read through

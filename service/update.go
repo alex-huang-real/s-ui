@@ -45,7 +45,16 @@ const (
 )
 
 // Keep this format in sync with the release channel used by s-ui.sh.
-var releaseTagPattern = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+-subtoken\.[1-9][0-9]*$`)
+var releaseTagPattern = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+-([A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)\.[1-9][0-9]*$`)
+
+// Untagged installations retain their original channel.
+func releaseChannel(version string) string {
+	parts := releaseTagPattern.FindStringSubmatch("v" + strings.TrimPrefix(version, "v"))
+	if parts == nil {
+		return "subtoken"
+	}
+	return parts[1]
+}
 
 type UpdateInfo struct {
 	Current   string `json:"current"`
@@ -86,7 +95,7 @@ func (s *UpdateService) checkUpdate(refresh bool) UpdateInfo {
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}
-	tag, err := fetchLatestRelease(client)
+	tag, err := fetchLatestRelease(client, releaseChannel(current))
 	info := makeUpdateInfo(current, updateMethod(), tag, err)
 	updateCache.ttl = updateCheckTTL
 	if info.Status == updateCheckFailed || info.Status == updateNoRelease {
@@ -106,7 +115,7 @@ func makeUpdateInfo(current, method, tag string, lookupErr error) UpdateInfo {
 		info.Status = updateCheckFailed
 		return info
 	}
-	if !releaseTagPattern.MatchString(tag) {
+	if !releaseTagPattern.MatchString(tag) || releaseChannel(tag) != releaseChannel(current) {
 		return info
 	}
 	info.tag = tag
@@ -126,7 +135,7 @@ type githubRelease struct {
 	PublishedAt string `json:"published_at"`
 }
 
-func fetchLatestRelease(client *http.Client) (string, error) {
+func fetchLatestRelease(client *http.Client, channel string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	const pageSize = 100
@@ -138,7 +147,7 @@ func fetchLatestRelease(client *http.Client) (string, error) {
 			return "", err
 		}
 		for _, release := range releases {
-			if release.Draft == nil || *release.Draft || release.PublishedAt == "" || !releaseTagPattern.MatchString(release.TagName) {
+			if release.Draft == nil || *release.Draft || release.PublishedAt == "" || !releaseTagPattern.MatchString(release.TagName) || releaseChannel(release.TagName) != channel {
 				continue
 			}
 			if _, valid := parseVersion(release.TagName); valid && (latest == "" || isNewerVersion(release.TagName, latest)) {
@@ -187,6 +196,9 @@ func fetchReleasePage(ctx context.Context, client *http.Client, url string) ([]g
 // isNewerVersion compares dotted numeric versions. Anything that does not
 // parse is never newer, so a malformed tag cannot raise a false alert.
 func isNewerVersion(latest, current string) bool {
+	if strings.Contains(latest, "-") && strings.Contains(current, "-") && releaseChannel(latest) != releaseChannel(current) {
+		return false
+	}
 	l, ok := parseVersion(latest)
 	if !ok {
 		return false
@@ -215,11 +227,11 @@ func parseVersion(v string) ([]int, bool) {
 	if v == "" {
 		return nil, false
 	}
-	if base, revision, custom := strings.Cut(v, "-subtoken."); custom {
+	if base, _, custom := strings.Cut(v, "-"); custom {
 		if !releaseTagPattern.MatchString("v" + v) {
 			return nil, false
 		}
-		v = base + "." + revision
+		v = base + v[strings.LastIndexByte(v, '.'):]
 	}
 	parts := strings.Split(v, ".")
 	nums := make([]int, len(parts))
