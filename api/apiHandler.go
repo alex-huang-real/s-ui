@@ -36,6 +36,8 @@ func (a *APIHandler) postHandler(c *gin.Context) {
 	action := c.Param("postAction")
 
 	switch action {
+	case "subscriptionPolicy":
+		subscriptionPolicy(c)
 	case "nodes":
 		saveNode(c)
 	case "login":
@@ -81,6 +83,8 @@ func (a *APIHandler) getHandler(c *gin.Context) {
 	action := c.Param("getAction")
 
 	switch action {
+	case "subscriptionPolicy":
+		subscriptionPolicy(c)
 	case "nodes":
 		listNodes(c)
 	case "logout":

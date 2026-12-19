@@ -430,6 +430,23 @@ func (s *ClashService) ConvertToClashMeta(outbounds *[]map[string]interface{}, b
 		logger.Error(err.Error())
 	}
 
+	policy := s.SettingService.SubscriptionPolicy()
+	if policy.Enabled && len(proxyTags) > 0 {
+		taken := map[string]bool{"Proxy": true, "Failover": true, "Auto": true, "DIRECT": true, "REJECT": true}
+		for _, key := range []string{"proxies", "proxy-groups"} {
+			for _, item := range proxyGroupList(output[key]) {
+				if name, ok := item["name"].(string); ok {
+					taken[name] = true
+				}
+			}
+		}
+		for i, tag := range proxyTags {
+			name := uniqueOutboundTag(tag, taken)
+			taken[name] = true
+			proxyTags[i] = name
+			proxies[i].(map[string]interface{})["name"] = name
+		}
+	}
 	if p, ok := output["proxies"].([]interface{}); ok {
 		output["proxies"] = append(p, proxies...)
 	} else {
@@ -442,6 +459,9 @@ func (s *ClashService) ConvertToClashMeta(outbounds *[]map[string]interface{}, b
 		return "", err
 	}
 
+	if policy.Enabled && len(proxyTags) > 0 {
+		applyFailover(output, proxyTags, policy)
+	}
 	result, err := yaml.Marshal(output)
 	if err != nil {
 		return "", err

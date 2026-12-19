@@ -1,12 +1,17 @@
 package api
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"github.com/alireza0/s-ui/core"
 	"github.com/alireza0/s-ui/database"
 	"github.com/alireza0/s-ui/database/model"
 	"github.com/alireza0/s-ui/internal/fleet"
+	"github.com/alireza0/s-ui/service"
 	"github.com/alireza0/s-ui/sub"
+	"github.com/sagernet/sing-box/option"
+	"gopkg.in/yaml.v3"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -72,6 +77,22 @@ func TestRemoteLifecycle(t *testing.T) {
 		t.Fatal("agent has admin access")
 	}
 	const path = "/sub/alice?token=alice-secret"
+	const policyPath = "/api/subscriptionPolicy"
+	if request(policyPath, "", token).Code != 401 {
+		t.Fatal("agent can read admin policy")
+	}
+	policy := service.SubscriptionPolicy{Enabled: true, Interval: 60, Tolerance: 80, URL: "https://example.org/check", Interrupt: true}
+	setPolicy := func(enabled bool) {
+		policy.Enabled = enabled
+		b, _ := json.Marshal(policy)
+		var reply struct {
+			Success bool
+			Obj     service.SubscriptionPolicy
+		}
+		if json.Unmarshal(request(policyPath, string(b), "").Body.Bytes(), &reply) != nil || !reply.Success || reply.Obj != policy {
+			t.Fatal("policy save failed")
+		}
+	}
 	sync := func(report fleet.Report) fleet.Response {
 		t.Helper()
 		b, _ := json.Marshal(report)
@@ -115,6 +136,50 @@ func TestRemoteLifecycle(t *testing.T) {
 	}
 	if strings.Contains(request("/api/nodes", "", "").Body.String(), token) {
 		t.Fatal("token visible in list")
+	}
+	plain := request(path, "", "").Body.String()
+	if strings.Contains(request(path+"&format=clash", "", "").Body.String(), "type: fallback") {
+		t.Fatal("policy default must be off")
+	}
+	setPolicy(true)
+	var clash struct {
+		Groups []struct {
+			Name, Type, URL string
+			Proxies         []string
+			Interval        int
+		} `yaml:"proxy-groups"`
+	}
+	body := request(path+"&format=clash", "", "").Body.Bytes()
+	if yaml.Unmarshal(body, &clash) != nil || len(clash.Groups) < 3 || clash.Groups[0].Proxies[0] != "Failover" || clash.Groups[1].Type != "fallback" || len(clash.Groups[1].Proxies) != 2 || clash.Groups[1].URL != policy.URL || clash.Groups[1].Interval != 60 {
+		t.Fatal("bad failover subscription")
+	}
+	var sb struct {
+		Outbounds []struct {
+			Default, Type, URL, Interval string
+			Tolerance                    int
+			Interrupt                    bool `json:"interrupt_exist_connections"`
+			Outbounds                    []string
+		}
+	}
+	rawJSON := request(path+"&format=json", "", "").Body.Bytes()
+	ctx := core.Context(context.Background(), core.InboundRegistry(), core.OutboundRegistry(), core.EndpointRegistry(), core.DNSTransportRegistry(), core.ServiceRegistry(), core.CertificateProviderRegistry())
+	var opts option.Options
+	if err := opts.UnmarshalJSONContext(ctx, rawJSON); err != nil {
+		t.Fatalf("sing-box parse: %v", err)
+	}
+	if json.Unmarshal(rawJSON, &sb) != nil || len(sb.Outbounds) < 2 || sb.Outbounds[0].Default != "auto" {
+		t.Fatal("bad selector")
+	}
+	auto := sb.Outbounds[1]
+	if auto.Type != "urltest" || auto.Interval != "60s" || auto.URL != policy.URL || auto.Tolerance != 80 || !auto.Interrupt || len(auto.Outbounds) != 2 {
+		t.Fatal("bad urltest")
+	}
+	if plain != request(path, "", "").Body.String() || strings.Contains(request("/sub/bob?token=bob-secret&format=clash", "", "").Body.String(), "remote-") {
+		t.Fatal("plain links changed or leaked")
+	}
+	setPolicy(false)
+	if strings.Contains(request(path+"&format=clash", "", "").Body.String(), "type: fallback") {
+		t.Fatal("failed to revert")
 	}
 	rep := fleet.Report{Applied: want.Revision, Health: &fleet.Health{Running: true, StatsOK: true, ProbeMS: 52}, Usage: fleet.Usage{1: {Up: 5, Down: 7}, 2: {Up: 900}}}
 	sync(rep)

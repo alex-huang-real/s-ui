@@ -59,6 +59,7 @@ var defaultConfig = `{
 // that stops or starts the core alongside writing the flag, and letting it
 // through here would leave the two disagreeing.
 var protectedSettings = map[string]bool{
+	policyKey:         true,
 	"secret":          true,
 	"config":          true,
 	"version":         true,
@@ -67,6 +68,7 @@ var protectedSettings = map[string]bool{
 }
 
 var defaultValueMap = map[string]string{
+	policyKey:            "",
 	"webListen":          "",
 	"webDomain":          "",
 	"webPort":            "2095",

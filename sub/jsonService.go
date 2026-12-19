@@ -65,7 +65,19 @@ func (j *JsonService) getJSON(client *model.Client) (*string, []string, error) {
 	*outbounds = append(*outbounds, extOutbounds...)
 	*outTags = append(*outTags, extTags...)
 
+	policy := j.SettingService.SubscriptionPolicy()
+	if policy.Enabled {
+		uniqueTags(*outbounds, *outTags, map[string]bool{"auto": true, "proxy": true, "direct": true})
+	}
 	j.addDefaultOutbounds(outbounds, outTags)
+	if policy.Enabled && len(*outTags) > 0 {
+		selector, auto := (*outbounds)[0], (*outbounds)[1]
+		selector["default"] = "auto"
+		auto["url"] = policy.URL
+		auto["interval"] = fmt.Sprintf("%ds", policy.Interval)
+		auto["tolerance"] = policy.Tolerance
+		auto["interrupt_exist_connections"] = policy.Interrupt
+	}
 
 	err = json.Unmarshal([]byte(defaultJson), &jsonConfig)
 	if err != nil {
