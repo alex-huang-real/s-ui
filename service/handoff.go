@@ -34,6 +34,87 @@ func HandoffOpen(db *gorm.DB) (bool, error) {
 	return n > 0, err
 }
 
+// LocalInboundSummary is the non-sensitive local inbound view returned to the
+// nodes dashboard alongside remote nodes.
+type LocalInboundSummary struct {
+	ID     uint   `json:"id"`
+	Tag    string `json:"tag"`
+	Type   string `json:"type"`
+	Enable bool   `json:"enable"`
+}
+
+// LocalStatus summarizes the local runtime (embedded or same-host handoff
+// agent) without exposing credentials, tokens, or raw templates.
+type LocalStatus struct {
+	Mode     string                `json:"mode"`
+	Handoff  bool                  `json:"handoff"`
+	Running  bool                  `json:"running"`
+	Ready    bool                  `json:"ready"`
+	Epoch    string                `json:"epoch,omitempty"`
+	Applied  string                `json:"applied,omitempty"`
+	Desired  string                `json:"desired,omitempty"`
+	Failure  string                `json:"failure,omitempty"`
+	Seen     int64                 `json:"seen,omitempty"`
+	Up       int64                 `json:"up"`
+	Down     int64                 `json:"down"`
+	Inbounds []LocalInboundSummary `json:"inbounds"`
+}
+
+func LocalNodeStatus(db *gorm.DB) (LocalStatus, error) {
+	status := LocalStatus{
+		Mode:     RuntimeMode(),
+		Inbounds: []LocalInboundSummary{},
+	}
+	var ins []model.Inbound
+	if err := db.Select("id,tag,type,enable").Order("id").Find(&ins).Error; err != nil {
+		return status, err
+	}
+	for _, in := range ins {
+		status.Inbounds = append(status.Inbounds, LocalInboundSummary{
+			ID:     in.Id,
+			Tag:    in.Tag,
+			Type:   in.Type,
+			Enable: in.Enable,
+		})
+	}
+	var count int64
+	if err := db.Raw("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='local_handoffs'").Scan(&count).Error; err != nil {
+		return status, err
+	}
+	if count > 0 {
+		var h LocalHandoff
+		err := db.Where("closed = ?", false).First(&h).Error
+		if err == nil {
+			status.Handoff = true
+			status.Epoch = h.Epoch
+			status.Applied = h.Applied
+			status.Failure = h.Failure
+			status.Seen = h.Seen
+			var cursor fleet.Usage
+			if json.Unmarshal([]byte(h.Cursor), &cursor) == nil {
+				for _, v := range cursor {
+					status.Up += v.Up
+					status.Down += v.Down
+				}
+			}
+			if _, g, snapErr := h.checkedSnapshot(db); snapErr == nil {
+				status.Desired = g.Revision(h.Epoch)
+			} else if status.Failure == "" {
+				status.Failure = snapErr.Error()
+			}
+			status.Running = status.Seen > 0 && time.Now().Unix()-status.Seen <= 90
+			status.Ready = status.Desired != "" && status.Applied == status.Desired && status.Failure == ""
+			return status, nil
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return status, err
+		}
+	}
+	status.Running = localRunning()
+	status.Ready = status.Running
+	return status, nil
+}
+
 func localSnapshot(tx *gorm.DB) (json.RawMessage, fleet.Grants, error) {
 	var setting model.Setting
 	if err := tx.Where("key = ?", "config").First(&setting).Error; errors.Is(err, gorm.ErrRecordNotFound) {

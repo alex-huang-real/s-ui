@@ -66,7 +66,12 @@ func listNodes(c *gin.Context) {
 		jsonMsg(c, "", err)
 		return
 	}
-	jsonObj(c, gin.H{"nodes": rows, "clients": choices, "access": catalog}, nil)
+	local, err := service.LocalNodeStatus(db)
+	if err != nil {
+		jsonMsg(c, "", err)
+		return
+	}
+	jsonObj(c, gin.H{"nodes": rows, "clients": choices, "access": catalog, "local": local}, nil)
 }
 
 func saveNode(c *gin.Context) {

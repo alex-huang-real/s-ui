@@ -25,6 +25,11 @@ func TestHandoffAccounting(t *testing.T) {
 	dir, lock := filepath.Join(root, "handoff"), filepath.Join(root, "lock")
 	must(db.Create(&model.Inbound{Type: "hysteria2", Tag: "hy", Options: json.RawMessage(`{"listen_port":443}`)}).Error)
 	must(db.Create(&model.Client{Name: "alice", Enable: true, Volume: 100, Up: 12, Inbounds: json.RawMessage("[1]"), Config: json.RawMessage(`{"hysteria2":{"name":"alice","password":"original"}}`)}).Error)
+	pre, err := LocalNodeStatus(db)
+	must(err)
+	if pre.Mode != "controller" || pre.Handoff || len(pre.Inbounds) != 1 || pre.Inbounds[0].Tag != "hy" {
+		t.Fatalf("unexpected pre-handoff local status: %+v", pre)
+	}
 	must(BeginHandoff(db, dir, lock))
 	var b fleet.LocalBundle
 	must(fleet.ReadState(dir, "bundle.json", &b))
@@ -48,6 +53,11 @@ func TestHandoffAccounting(t *testing.T) {
 		if len(reply.Local["hy"]) != 0 || reply.Revision == r.Applied || reply.Receipt != (fleet.Ledger{Epoch: b.Epoch, Totals: r.Usage}).Receipt() {
 			t.Fatal("depleted grant or receipt")
 		}
+	}
+	during, err := LocalNodeStatus(db)
+	must(err)
+	if !during.Handoff || during.Epoch != b.Epoch || !during.Running || during.Up != 60 || during.Down != 30 {
+		t.Fatalf("unexpected handoff local status: %+v", during)
 	}
 	for _, bad := range []fleet.Usage{nil, {1: {Up: 59, Down: 31}}, {1: {Up: 61, Down: 31}, 2: {Up: 1}}} {
 		r.Usage = bad

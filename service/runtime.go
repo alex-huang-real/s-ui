@@ -31,6 +31,7 @@ func InitRuntime(mode string, c *core.Core) *ConfigService {
 	return &ConfigService{}
 }
 
+func RuntimeMode() string   { return runtimeMode }
 func EmbeddedEnabled() bool { return runtimeMode != "controller" }
 func localRunning() bool    { return corePtr != nil && corePtr.IsRunning() }
 func localBox() *core.Box {
