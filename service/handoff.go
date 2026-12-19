@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/alireza0/s-ui/database/model"
@@ -43,9 +44,12 @@ type LocalInboundSummary struct {
 	Enable bool   `json:"enable"`
 }
 
+const LocalNodeNameKey = "localNodeName"
+
 // LocalStatus summarizes the local runtime (embedded or same-host handoff
 // agent) without exposing credentials, tokens, or raw templates.
 type LocalStatus struct {
+	Name     string                `json:"name,omitempty"`
 	Mode     string                `json:"mode"`
 	Handoff  bool                  `json:"handoff"`
 	Running  bool                  `json:"running"`
@@ -60,10 +64,32 @@ type LocalStatus struct {
 	Inbounds []LocalInboundSummary `json:"inbounds"`
 }
 
+func SaveLocalNodeName(db *gorm.DB, name string) error {
+	name = strings.TrimSpace(name)
+	if len([]rune(name)) > 48 || strings.ContainsAny(name, "\r\n\t") {
+		return errors.New("invalid local node name")
+	}
+	var setting model.Setting
+	err := db.Where("key = ?", LocalNodeNameKey).First(&setting).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return db.Create(&model.Setting{Key: LocalNodeNameKey, Value: name}).Error
+	}
+	if err != nil {
+		return err
+	}
+	return db.Model(&setting).Update("value", name).Error
+}
+
 func LocalNodeStatus(db *gorm.DB) (LocalStatus, error) {
 	status := LocalStatus{
 		Mode:     RuntimeMode(),
 		Inbounds: []LocalInboundSummary{},
+	}
+	var nameSetting model.Setting
+	if err := db.Where("key = ?", LocalNodeNameKey).First(&nameSetting).Error; err == nil {
+		status.Name = nameSetting.Value
+	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return status, err
 	}
 	var ins []model.Inbound
 	if err := db.Select("id,tag,type,enable").Order("id").Find(&ins).Error; err != nil {

@@ -82,6 +82,17 @@ func saveNode(c *gin.Context) {
 		jsonMsg(c, "", errors.New("invalid node request"))
 		return
 	}
+	if r.Action == "localName" {
+		err := database.GetDB().Transaction(func(db *gorm.DB) error {
+			return service.SaveLocalNodeName(db, r.Name)
+		})
+		if err != nil {
+			jsonMsg(c, "", err)
+			return
+		}
+		jsonObj(c, gin.H{"token": ""}, nil)
+		return
+	}
 	var token string
 	err := database.GetDB().Transaction(func(db *gorm.DB) error {
 		return service.AccessMutation(db, "node."+r.Action, func() error {
