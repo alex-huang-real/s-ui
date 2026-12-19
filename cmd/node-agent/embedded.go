@@ -3,13 +3,14 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"runtime/debug"
 	"strings"
 
+	"github.com/alireza0/s-ui/core/sessiontracker"
 	"github.com/alireza0/s-ui/internal/fleet"
 	box "github.com/sagernet/sing-box"
-	api "github.com/sagernet/sing-box/experimental/v2rayapi"
 	"github.com/sagernet/sing-box/include"
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing/common/json"
@@ -21,14 +22,14 @@ func (p *process) sample(ctx context.Context, m *monitor, dir string) error {
 
 type embedded struct {
 	instance   *box.Box
-	stats      *api.StatsService
+	stats      *sessiontracker.Tracker
 	generation int
 	cancel     context.CancelFunc
 }
 
 func (e *embedded) healthy() bool { return e.instance != nil }
 
-func loadEmbedded(ctx context.Context, path string) (*box.Box, *api.StatsService, error) {
+func loadEmbedded(ctx context.Context, path string) (*box.Box, *sessiontracker.Tracker, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, nil, err
@@ -41,14 +42,6 @@ func loadEmbedded(ctx context.Context, path string) (*box.Box, *api.StatsService
 	if err != nil {
 		return nil, nil, err
 	}
-	// Preserve the external config on disk. Only the in-memory copy loses the listener.
-	if opts.Experimental == nil || opts.Experimental.V2RayAPI == nil || opts.Experimental.V2RayAPI.Stats == nil {
-		return nil, nil, errors.New("missing user statistics")
-	}
-	statsOpts := opts.Experimental.V2RayAPI.Stats
-	if !statsOpts.Enabled || len(statsOpts.Users) == 0 {
-		return nil, nil, errors.New("missing metered users")
-	}
 	// Library mode can default to trace, including sensitive Reality diagnostics.
 	// Never inherit trace/debug logging from a historical handoff template.
 	if opts.Log == nil {
@@ -59,14 +52,18 @@ func loadEmbedded(ctx context.Context, path string) (*box.Box, *api.StatsService
 	default:
 		opts.Log.Level = "warn"
 	}
-	stats := api.NewStatsService(*statsOpts)
-	opts.Experimental.V2RayAPI = nil
+	// Preserve the external config on disk for fallback. Only the in-memory copy
+	// drops the v2ray_api listener and attaches the shared SessionTracker.
+	if opts.Experimental != nil {
+		opts.Experimental.V2RayAPI = nil
+	}
+	tracker := sessiontracker.New()
 	b, err := box.New(box.Options{Context: ctx, Options: opts})
 	if err != nil {
 		return nil, nil, err
 	}
-	b.Router().AppendTracker(stats)
-	return b, stats, nil
+	b.Router().AppendTracker(tracker)
+	return b, tracker, nil
 }
 
 func (e *embedded) check(path string) error {
@@ -112,11 +109,33 @@ func (e *embedded) sample(ctx context.Context, m *monitor, dir string) error {
 	if e.stats == nil {
 		return errors.New("statistics unavailable")
 	}
-	reply, err := e.stats.QueryStats(ctx, &api.QueryStatsRequest{})
-	if err != nil {
-		return err
+	return m.recordSnapshot(dir, e.generation, e.stats.Snapshot())
+}
+
+func (m *monitor) recordSnapshot(dir string, generation int, snap sessiontracker.Snapshot) error {
+	sample := fleet.Usage{}
+	for name, bytes := range snap.Users {
+		if bytes.Up < 0 || bytes.Down < 0 {
+			return errors.New("unmapped local counter")
+		}
+		var id uint
+		if m.identities != nil {
+			id = m.identities[name]
+			if id == 0 {
+				return errors.New("unmapped local counter")
+			}
+		} else {
+			var extra string
+			if n, err := fmt.Sscanf(name, "client-%d%s", &id, &extra); err != nil || n != 1 || id == 0 {
+				continue
+			}
+		}
+		v := sample[id]
+		v.Up += bytes.Up
+		v.Down += bytes.Down
+		sample[id] = v
 	}
-	return m.record(dir, e.generation, reply)
+	return m.accumulate(dir, generation, sample)
 }
 
 func embeddedCapabilities(cert bool) *fleet.Capabilities {

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/alireza0/s-ui/core/sessiontracker"
 	"github.com/alireza0/s-ui/internal/fleet"
 	api "github.com/sagernet/sing-box/experimental/v2rayapi"
 )
@@ -52,11 +53,18 @@ func TestEmbeddedOfflineRecovery(t *testing.T) {
 	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(data, got) {
 		t.Fatal("rewrote external config", err)
 	}
+	// Embedded runtime uses sessiontracker and does not require experimental.v2ray_api.
 	if err = os.WriteFile(path, []byte("{}"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err = e.check(path); err != nil {
+		t.Fatalf("expected empty config without v2ray_api to pass check: %v", err)
+	}
+	if err = os.WriteFile(path, []byte("{invalid"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	if e.check(path) == nil {
-		t.Fatal("accepted unmetered configuration")
+		t.Fatal("accepted invalid configuration")
 	}
 }
 
@@ -75,5 +83,45 @@ func TestLedgerRetryAndGeneration(t *testing.T) {
 	u, err := readUsage(dir)
 	if err != nil || u[7].Up != 18 {
 		t.Fatal(err, u)
+	}
+}
+
+func TestRecordSnapshotIdentitiesAndRemote(t *testing.T) {
+	dir := t.TempDir()
+	m := &monitor{identities: map[string]uint{"alice": 7}}
+	snap := sessiontracker.Snapshot{
+		Inbounds:  map[string]sessiontracker.Bytes{"in": {Up: 100, Down: 200}},
+		Outbounds: map[string]sessiontracker.Bytes{"direct": {Up: 100, Down: 200}},
+		Users:     map[string]sessiontracker.Bytes{"alice": {Up: 9, Down: 4}},
+	}
+	for _, gen := range []int{1, 1, 2} {
+		if err := m.recordSnapshot(dir, gen, snap); err != nil {
+			t.Fatal(err)
+		}
+	}
+	u, err := readUsage(dir)
+	if err != nil || u[7] != (fleet.Bytes{Up: 18, Down: 8}) {
+		t.Fatalf("unexpected handoff usage: %v %+v", err, u)
+	}
+	// Unknown user in handoff mode must be rejected.
+	if err := m.recordSnapshot(dir, 2, sessiontracker.Snapshot{Users: map[string]sessiontracker.Bytes{"bob": {Up: 1}}}); err == nil {
+		t.Fatal("expected unmapped local counter error")
+	}
+
+	remoteDir := t.TempDir()
+	rm := &monitor{}
+	rsnap := sessiontracker.Snapshot{
+		Users: map[string]sessiontracker.Bytes{
+			"client-12":    {Up: 5, Down: 6},
+			"client-12xyz": {Up: 99, Down: 99},
+			"other":        {Up: 1, Down: 2},
+		},
+	}
+	if err := rm.recordSnapshot(remoteDir, 1, rsnap); err != nil {
+		t.Fatal(err)
+	}
+	ru, err := readUsage(remoteDir)
+	if err != nil || ru[12] != (fleet.Bytes{Up: 5, Down: 6}) || len(ru) != 1 {
+		t.Fatalf("unexpected remote usage: %v %+v", err, ru)
 	}
 }

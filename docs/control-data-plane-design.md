@@ -415,8 +415,8 @@ stateDiagram-v2
 | 边界 | 实现与验收要求 |
 |---|---|
 | 运行方式 | 新安装示例显式指定 `-runtime embedded`。无该参数的历史服务继续 external 并保留 `-bin`。未知模式拒绝启动，禁止运行时自动切换，防止端口冲突和双计。内嵌模式不探测外部程序。 |
-| 配置 | 复用 sing-box Go API，隔离面板数据库依赖。保留 active.json 中的外部统计配置以支持降级，仅在内存中移除监听器并注册同一组用户计数器。候选先校验，旧核采样成功后再停核，启动或持久化失败恢复上次配置。 |
-| 计量 | 每次内核启动建立新计数代次，与交接 Epoch 区分。读取非破坏性累计快照，按历史身份映射聚合，增量落盘成功后推进基线。离线继续写 usage.json，重连按旧协议去重。异常退出可能损失尚未落盘的尾量，禁止用零样本封账。 |
+| 配置 | 复用 sing-box Go API，隔离面板数据库依赖。保留 active.json 中的外部统计配置以支持降级，仅在内存中移除 `v2ray_api` 监听器并挂载共享的 `core/sessiontracker`。候选先校验，旧核采样成功后再停核，启动或持久化失败恢复上次配置。 |
+| 计量 | 面板与内嵌 Agent 复用 `core/sessiontracker`（无 `database/model` 依赖）：旧面板通过薄包装 `core.SessionTracker` 调用破坏性 `Drain()` 保持原行为；内嵌 Agent 调用非破坏性只读 `Snapshot()` 获取 `inbound` / `outbound` / `user` 累计快照，不再依赖 `v2rayapi.StatsService` 或强制 `stats.users` 非空。每次内核启动建立新计数代次，与交接 Epoch 区分。按历史身份映射或 `client-<id>` 聚合用户增量，落盘成功后推进基线。离线继续写 usage.json，重连按旧协议去重。异常退出可能损失尚未落盘的尾量，禁止用零样本封账。`external` 模式继续使用 `v2ray_api` gRPC 至 P2.6。 |
 | 证书 | 继续本地续期，保留证书校验和重载。GTT 须先验证受限证书副本及模板实际路径，禁止放宽 Nginx 私钥权限。 |
 | 构建 | Linux Agent 随 Release 编译 QUIC、uTLS，记录实际内核版本及能力。验证无外部内核时可启动，无 19085 监听，无面板数据库依赖。 |
 
