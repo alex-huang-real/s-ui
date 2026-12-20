@@ -123,13 +123,13 @@ func (p *process) stop() error {
 }
 
 type agent struct {
-	local                           *localOwner
-	mon                             *monitor
+	local                                    *localOwner
+	mon                                      *monitor
 	dir, cert, key, certDir, endpoint, token string
-	runtime                         runtime
-	report                          fleet.Report
-	telemetryReq                    *fleet.TelemetryRequest
-	http                            *http.Client
+	runtime                                  runtime
+	report                                   fleet.Report
+	telemetryReq                             *fleet.TelemetryRequest
+	http                                     *http.Client
 }
 
 func (a *agent) singBoxTelemetry(mode string) fleet.SingBoxTelemetry {
