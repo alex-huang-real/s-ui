@@ -250,7 +250,7 @@ func AgentSync(c *gin.Context) {
 	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
 	var report fleet.Report
-	if c.ShouldBindJSON(&report) != nil || report.Protocol < 0 || report.Protocol > fleet.ProtocolVersion {
+	if c.ShouldBindJSON(&report) != nil || report.Protocol < 0 || report.Protocol > fleet.ProtocolVersionV2 {
 		c.Status(400)
 		return
 	}
