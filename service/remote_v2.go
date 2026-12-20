@@ -212,6 +212,23 @@ func MigrateRemoteNodes(db *gorm.DB) error {
 	})
 }
 
+func pemField(v any) string {
+	switch t := v.(type) {
+	case string:
+		return t
+	case []any:
+		lines := make([]string, 0, len(t))
+		for _, item := range t {
+			if s, ok := item.(string); ok {
+				lines = append(lines, s)
+			}
+		}
+		return strings.Join(lines, "\n")
+	default:
+		return ""
+	}
+}
+
 func extractManagedCert(tlsRow *model.Tls) *fleet.ManagedCert {
 	if tlsRow == nil || tlsRow.CertSource != "managed" || len(tlsRow.Server) == 0 {
 		return nil
@@ -220,8 +237,8 @@ func extractManagedCert(tlsRow *model.Tls) *fleet.ManagedCert {
 	if json.Unmarshal(tlsRow.Server, &srv) != nil {
 		return nil
 	}
-	cert, _ := srv["certificate"].(string)
-	key, _ := srv["key"].(string)
+	cert := pemField(srv["certificate"])
+	key := pemField(srv["key"])
 	if cert == "" {
 		if p, _ := srv["certificate_path"].(string); p != "" {
 			if b, err := os.ReadFile(p); err == nil {
