@@ -1249,6 +1249,10 @@ if [[ $# > 0 ]]; then
         check_install 0 && update 0
         ;;
     "install")
+        if [[ -x /usr/local/bin/s-ui-agent && ! -x /usr/local/s-ui/sui ]]; then
+            echo "This host is an agent-only node. Use 's-ui agent update' to upgrade, or run 'install.sh TAG --role controller' explicitly to add the controller." >&2
+            exit 1
+        fi
         check_uninstall 0 && install 0
         ;;
     "uninstall")

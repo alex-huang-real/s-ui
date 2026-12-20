@@ -659,4 +659,29 @@ A 至 C 期间保持现有续期归属，不把迁移代理和首次集中签发
 | 停止双写、P2-R 清理及 P6 删列的独立放行结论 | 均未放行 |
 | 观察结果、遗留问题和兼容期结束条件 | 待复核 |
 
+## 11. 2026-12-20 架构决策补充
+
+### 11.1 控制面与同机 Agent 保持进程分离
+- **决策**：不做“将 `s-ui-agent` 内嵌回控制面进程”或“由 `s-ui` 进程直接 `exec` 拉起子进程”。
+- **落地方式**：同机一体化部署通过 `install.sh` 的 `role=all` 安装两个平级独立服务（`s-ui` 与 `s-ui-agent`），分别由 `systemd` / `OpenRC` 守护，可选通过本机 Unix socket 同步。
+- **理由**：保证控制面重启/升级时代理不断流，同时维持 Web 面板与代理转发之间的故障及权限隔离。
+
+### 11.2 `legacy` 与 `shadow` 运行模式
+- **`shadow`**：建议后续移除。其用途仅限早期 `legacy` → `fleet v1` 的内存兼容性体检，在当前分离架构下已无保留价值。
+- **`legacy`**：按上游同步策略决定。若仍需与上游 `alireza0/s-ui` 同步合并或兼容旧单机数据库过渡，则暂时保留；若确定彻底独立维护，可后续清理，仅保留 `controller` + `s-ui-agent`。
+
+### 11.3 按需节点遥测（已实现）
+- **实现提交**：主仓库 `abb1974`，前端子模块 `81637a9`。
+- **机制**：采用**按需租约（Watch Lease）**复用现有 `POST /agent/sync`，不引入双向 gRPC，不改动数据库表结构。
+  - 平时无人观看：租约为空，Agent 不调用 `gopsutil/v4`，维持 20 秒静默心跳（0 额外采集与流量开销）。
+  - 主页下拉框选中节点：控制面记录 25 秒内存租约，在 `fleet.Response.Telemetry` 下发请求字段与 `intervalSec: 2`；Agent 临时提速至 2 秒采集并上报 `cpu`/`mem`/`dsk`/`swp`/`net`/`dio`/`sys`/`sbd`。
+  - 切走或关闭页面：租约到期自动停采并恢复 20 秒心跳。
+- **流量采集路径说明**：
+  - `node-agent -runtime=embedded`：清空内存配置中的 `v2ray_api`，直接挂载 `sessiontracker` 采集每用户流量。
+  - `node-agent -runtime=external`（默认）：通过本机 `127.0.0.1:19085` 的 gRPC `v2ray_api` 查询 `QueryStats`。
+
+### 11.4 TLS 证书管理与依赖复用
+- **现状边界**：面板现有的「证书提供者」（`certificate_providers`）仅写入本机/内嵌 `sing-box` 配置，不下发远程节点。
+- **方向**：集中托管模式下，不在纯控制面上强行依赖同机 `sing-box` 进程来代签证书；直接复用 `go.mod` 中随 `sing-box` 已引入的 `github.com/caddyserver/certmagic`、`github.com/mholt/acmez/v3` 及 `github.com/libdns/{cloudflare,alidns,acmedns}`（零新增外部 ACME 依赖），同时保留节点本地续期（如 `certbot`）作为可选兜底。
+
 相关历史设计见[第一阶段](multi-node.md)、[流量与健康](multi-node-phase2.md)、[客户端故障切换](multi-node-phase3.md)。历史文档中的旧界面说明不作为迁移依据。
