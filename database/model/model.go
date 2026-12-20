@@ -9,10 +9,11 @@ type Setting struct {
 }
 
 type Tls struct {
-	Id     uint            `json:"id" form:"id" gorm:"primaryKey;autoIncrement"`
-	Name   string          `json:"name" form:"name"`
-	Server json.RawMessage `json:"server" form:"server"`
-	Client json.RawMessage `json:"client" form:"client"`
+	Id         uint            `json:"id" form:"id" gorm:"primaryKey;autoIncrement"`
+	Name       string          `json:"name" form:"name"`
+	CertSource string          `json:"cert_source,omitempty" form:"cert_source" gorm:"not null;default:''"`
+	Server     json.RawMessage `json:"server" form:"server"`
+	Client     json.RawMessage `json:"client" form:"client"`
 }
 
 type User struct {

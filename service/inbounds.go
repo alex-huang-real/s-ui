@@ -57,11 +57,12 @@ func (s *InboundService) GetAll() (*[]map[string]interface{}, error) {
 		var shadowtls_version uint
 		ss_managed := false
 		inbData := map[string]interface{}{
-			"id":     inbound.Id,
-			"type":   inbound.Type,
-			"tag":    inbound.Tag,
-			"enable": inbound.Enable,
-			"tls_id": inbound.TlsId,
+			"id":      inbound.Id,
+			"node_id": inbound.NodeId,
+			"type":    inbound.Type,
+			"tag":     inbound.Tag,
+			"enable":  inbound.Enable,
+			"tls_id":  inbound.TlsId,
 		}
 		if inbound.Options != nil {
 			var restFields map[string]json.RawMessage

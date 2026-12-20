@@ -6,6 +6,7 @@ import (
 
 type Inbound struct {
 	Id     uint   `json:"id" form:"id" gorm:"primaryKey;autoIncrement"`
+	NodeId uint   `json:"node_id" form:"node_id" gorm:"index;not null;default:0"`
 	Type   string `json:"type" form:"type"`
 	Tag    string `json:"tag" form:"tag" gorm:"unique"`
 	Enable bool   `json:"enable" form:"enable" gorm:"default:true"`
@@ -31,6 +32,10 @@ func (i *Inbound) UnmarshalJSON(data []byte) error {
 		i.Id = uint(val)
 	}
 	delete(raw, "id")
+	if val, exists := raw["node_id"].(float64); exists && val >= 0 {
+		i.NodeId = uint(val)
+	}
+	delete(raw, "node_id")
 	i.Type, _ = raw["type"].(string)
 	delete(raw, "type")
 	i.Tag, _ = raw["tag"].(string)
@@ -90,6 +95,7 @@ func (i Inbound) MarshalJSON() ([]byte, error) {
 func (i Inbound) MarshalFull() (*map[string]interface{}, error) {
 	combined := make(map[string]interface{})
 	combined["id"] = i.Id
+	combined["node_id"] = i.NodeId
 	combined["type"] = i.Type
 	combined["tag"] = i.Tag
 	combined["enable"] = i.Enable

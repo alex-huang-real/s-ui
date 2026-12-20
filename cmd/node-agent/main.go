@@ -125,7 +125,7 @@ func (p *process) stop() error {
 type agent struct {
 	local                           *localOwner
 	mon                             *monitor
-	dir, cert, key, endpoint, token string
+	dir, cert, key, certDir, endpoint, token string
 	runtime                         runtime
 	report                          fleet.Report
 	telemetryReq                    *fleet.TelemetryRequest
@@ -243,8 +243,81 @@ func (a *agent) activate(data []byte, empty bool) error {
 	return nil
 }
 
+func (a *agent) applyBundle(bundle fleet.BundleV2) error {
+	data, ids, err := bundle.Render(a.cert, a.key, a.certDir)
+	if err != nil {
+		return err
+	}
+	var earliestExpiry int64
+	hasCertErr := false
+	for _, spec := range bundle.Inbounds {
+		if spec.Cert == nil || len(spec.Users) == 0 {
+			continue
+		}
+		var sni string
+		if len(spec.Options) > 0 {
+			var opts struct {
+				TLS struct {
+					ServerName string `json:"server_name"`
+				} `json:"tls"`
+			}
+			_ = json.Unmarshal(spec.Options, &opts)
+			sni = opts.TLS.ServerName
+		}
+		var roots *x509.CertPool
+		if a.mon != nil {
+			roots = a.mon.roots
+		}
+		exp, certErr := fleet.ValidateManagedCert(spec.Cert.Certificate, spec.Cert.Key, sni, roots)
+		if certErr != nil {
+			hasCertErr = true
+			if a.mon != nil {
+				a.mon.health.CertError = true
+			}
+			return fmt.Errorf("managed certificate invalid for %s: %w", spec.Tag, certErr)
+		}
+		if earliestExpiry == 0 || exp < earliestExpiry {
+			earliestExpiry = exp
+		}
+	}
+	// Inject v2ray_api stats endpoint for traffic accounting.
+	if a.mon != nil && !bundle.Empty() {
+		var root map[string]any
+		if err := json.Unmarshal(data, &root); err == nil {
+			names := make([]string, 0, len(ids))
+			for name := range ids {
+				names = append(names, name)
+			}
+			root["experimental"] = map[string]any{
+				"v2ray_api": map[string]any{
+					"listen": statsAddr,
+					"stats":  map[string]any{"enabled": true, "users": names},
+				},
+			}
+			if enriched, mErr := json.MarshalIndent(root, "", "  "); mErr == nil {
+				data = enriched
+			}
+		}
+	}
+	if err := a.activate(data, bundle.Empty()); err != nil {
+		return err
+	}
+	if a.mon != nil {
+		a.mon.identities = ids
+		a.mon.health.CertError = hasCertErr
+		if earliestExpiry > 0 {
+			a.mon.health.Expires = earliestExpiry
+		}
+	}
+	return nil
+}
+
 func (a *agent) sync(ctx context.Context) error {
-	a.report.Protocol = fleet.ProtocolVersion
+	if a.local != nil {
+		a.report.Protocol = fleet.ProtocolVersion
+	} else {
+		a.report.Protocol = fleet.ProtocolVersionV2
+	}
 	payload, _ := json.Marshal(a.report)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.endpoint, bytes.NewReader(payload))
 	if err != nil {
@@ -264,7 +337,7 @@ func (a *agent) sync(ctx context.Context) error {
 	if err = json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&reply); err != nil {
 		return errors.New("invalid response")
 	}
-	if reply.Protocol != 0 && reply.Protocol != fleet.ProtocolVersion {
+	if reply.Protocol != 0 && reply.Protocol != fleet.ProtocolVersion && reply.Protocol != fleet.ProtocolVersionV2 {
 		return errors.New("unsupported panel protocol")
 	}
 	a.telemetryReq = reply.Telemetry
@@ -273,6 +346,21 @@ func (a *agent) sync(ctx context.Context) error {
 	}
 	if reply.Epoch != "" || reply.Local != nil {
 		return errors.New("unexpected local configuration")
+	}
+	if reply.Bundle != nil {
+		if reply.Bundle.Revision() != reply.Revision {
+			return errors.New("revision mismatch")
+		}
+		if err = a.applyBundle(*reply.Bundle); err != nil {
+			a.report.Failure = "apply"
+			if errors.Is(err, rollbackFailed) {
+				a.report = fleet.Report{Failure: "rollback"}
+			}
+			return err
+		}
+		a.report = fleet.Report{Applied: reply.Revision}
+		log.Printf("applied v2 revision %.12s", reply.Revision)
+		return nil
 	}
 	if reply.Config == nil {
 		if reply.Revision == "" || reply.Revision != a.report.Applied {
@@ -343,6 +431,12 @@ func newPanelClient(panelURL, panelSocket, panelCA string) (string, *http.Client
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "register" {
+		if err := runRegister(os.Args[2:]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	version := flag.Bool("v", false, "print agent and release versions")
 	var a agent
 	a.mon = &monitor{}
@@ -358,6 +452,7 @@ func main() {
 	flag.StringVar(&bin, "bin", "/usr/local/bin/sing-box", "sing-box binary")
 	flag.StringVar(&a.cert, "cert", "", "local HY2 full chain")
 	flag.StringVar(&a.key, "key", "", "local HY2 private key")
+	flag.StringVar(&a.certDir, "cert-dir", "", "optional directory containing per-SNI fullchain.pem/privkey.pem")
 	flag.StringVar(&tokenFile, "token-file", "/etc/s-ui-agent/token", "node token")
 	flag.Parse()
 	if *version {

@@ -4,6 +4,8 @@ package model
 type RemoteNode struct {
 	ID         uint   `gorm:"primaryKey;autoIncrement"`
 	Name       string `gorm:"uniqueIndex"`
+	Host       string `gorm:"not null;default:''"`
+	Enabled    bool   `gorm:"not null;default:true"`
 	Spec       string
 	Seed       string `json:"-"`
 	TokenHash  string `json:"-" gorm:"uniqueIndex"`

@@ -24,7 +24,12 @@ func capabilities(output string, localCert bool) *fleet.Capabilities {
 	if version == "" {
 		version = config.GetVersion()
 	}
-	c := &fleet.Capabilities{Agent: version, Protocols: []string{"vless-reality", "hysteria2"}, LocalRenewal: localCert}
+	c := &fleet.Capabilities{
+		Agent:               version,
+		Protocols:           []string{"vless-reality", "hysteria2"},
+		LocalRenewal:        localCert,
+		ManagedCertificates: true,
+	}
 	for _, line := range strings.Split(output, "\n") {
 		if v, ok := strings.CutPrefix(line, "sing-box version "); ok {
 			if fields := strings.Fields(v); len(fields) > 0 {

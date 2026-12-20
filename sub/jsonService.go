@@ -165,8 +165,9 @@ func applyDefaultHost(out map[string]interface{}) {
 func (j *JsonService) getOutbounds(clientConfig json.RawMessage, inbounds []*model.Inbound, clientRemark string) (*[]map[string]interface{}, *[]string, error) {
 	var outbounds []map[string]interface{}
 	var configs map[string]interface{}
-	var outTags []string
+	outTags := []string{}
 	takenTags := make(map[string]bool)
+	nodeHosts := make(map[uint]string)
 
 	err := json.Unmarshal(clientConfig, &configs)
 	if err != nil {
@@ -238,6 +239,21 @@ func (j *JsonService) getOutbounds(clientConfig json.RawMessage, inbounds []*mod
 		// addresses have nothing to override.
 		_, viaRealm := outbound["realm"]
 		if len(addrs) == 0 || viaRealm {
+			if inData.NodeId > 0 && !viaRealm {
+				host, cached := nodeHosts[inData.NodeId]
+				if !cached {
+					if db := database.GetDB(); db != nil {
+						var node model.RemoteNode
+						if err := db.Select("host").First(&node, inData.NodeId).Error; err == nil {
+							host = strings.TrimSpace(node.Host)
+						}
+					}
+					nodeHosts[inData.NodeId] = host
+				}
+				if host != "" {
+					outbound["server"] = util.NormalizeHost(host)
+				}
+			}
 			applyDefaultHost(outbound)
 			tag = util.JoinRemark(clientRemark, tag)
 			takenTags[tag] = true

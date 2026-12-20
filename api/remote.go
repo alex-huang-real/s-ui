@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -33,7 +34,7 @@ func randomSecret() string {
 
 func nodeClients(db *gorm.DB) ([]model.Client, error) {
 	var clients []model.Client
-	err := db.Select("id,name,config,enable,expiry,volume,up,down").Order("id").Find(&clients).Error
+	err := db.Select("id,name,config,inbounds,enable,expiry,volume,up,down").Order("id").Find(&clients).Error
 	return clients, err
 }
 
@@ -54,13 +55,54 @@ func listNodes(c *gin.Context) {
 	for _, cl := range clients {
 		choices = append(choices, gin.H{"id": cl.Id, "name": cl.Name})
 	}
-	for _, n := range nodes {
-		cfg, _, err := service.Desired(n, clients, time.Now().Unix())
-		if err != nil {
-			jsonMsg(c, "", err)
-			return
+	inboundCounts := map[uint]int64{}
+	type countRow struct {
+		NodeId uint
+		Count  int64
+	}
+	var counts []countRow
+	if err := db.Model(&model.Inbound{}).Select("node_id, COUNT(*) as count").Where("node_id > 0").Group("node_id").Scan(&counts).Error; err == nil {
+		for _, cr := range counts {
+			inboundCounts[cr.NodeId] = cr.Count
 		}
-		rows = append(rows, gin.H{"Health": healthOf(n), "Usage": usageOf(n), "ID": n.ID, "Spec": json.RawMessage(n.Spec), "Generation": n.Generation, "Seen": n.Seen, "Failure": n.Failure, "Ready": n.Applied == cfg.Revision() && n.Failure == "", "Applied": n.Applied, "Desired": cfg.Revision()})
+	}
+	for _, n := range nodes {
+		var desired string
+		if n.Spec != "" {
+			cfg, _, err := service.Desired(n, clients, time.Now().Unix())
+			if err != nil {
+				jsonMsg(c, "", err)
+				return
+			}
+			desired = cfg.Revision()
+		} else {
+			bundle, err := service.DesiredV2(db, n, clients, time.Now().Unix(), true)
+			if err != nil {
+				jsonMsg(c, "", err)
+				return
+			}
+			desired = bundle.Revision()
+		}
+		var specRaw json.RawMessage
+		if n.Spec != "" {
+			specRaw = json.RawMessage(n.Spec)
+		}
+		rows = append(rows, gin.H{
+			"Health":       healthOf(n),
+			"Usage":        usageOf(n),
+			"ID":           n.ID,
+			"Name":         n.Name,
+			"Host":         n.Host,
+			"Enabled":      n.Enabled,
+			"InboundCount": inboundCounts[n.ID],
+			"Spec":         specRaw,
+			"Generation":   n.Generation,
+			"Seen":         n.Seen,
+			"Failure":      n.Failure,
+			"Ready":        n.Applied == desired && n.Failure == "",
+			"Applied":      n.Applied,
+			"Desired":      desired,
+		})
 	}
 	catalog, err := service.AccessCatalog(db)
 	if err != nil {
@@ -112,10 +154,20 @@ func saveNode(c *gin.Context) {
 				if n.ID == 0 {
 					return errors.New("node not found")
 				}
-				var s service.NodeSpec
-				cfg, _, err := service.Desired(n, nil, 0)
-				if err != nil || json.Unmarshal([]byte(n.Spec), &s) != nil || s.Enabled || n.Applied != cfg.Revision() || n.Failure != "" {
-					return errors.New("disable node and wait for agent confirmation first")
+				if n.Spec != "" {
+					var s service.NodeSpec
+					cfg, _, err := service.Desired(n, nil, 0)
+					if err != nil || json.Unmarshal([]byte(n.Spec), &s) != nil || s.Enabled || n.Applied != cfg.Revision() || n.Failure != "" {
+						return errors.New("disable node and wait for agent confirmation first")
+					}
+				} else {
+					var bound int64
+					if err := db.Model(&model.Inbound{}).Where("node_id = ?", n.ID).Count(&bound).Error; err != nil {
+						return err
+					}
+					if n.Enabled || bound > 0 || n.Failure != "" {
+						return errors.New("disable node and remove or reassign its inbounds first")
+					}
 				}
 				return db.Delete(&n).Error
 			case "rotate":
@@ -126,33 +178,54 @@ func saveNode(c *gin.Context) {
 				fields["token_hash"] = fleet.Hash([]byte(token))
 				fields["seen"] = 0
 			case "save":
-				if !r.Valid() {
-					return errors.New("invalid name, host, SNI or port")
-				}
-				// The client editor owns assignments. Metadata edits, including
-				// requests from cached node forms, cannot change membership.
-				var existing service.NodeSpec
-				if n.ID != 0 {
-					if err := json.Unmarshal([]byte(n.Spec), &existing); err != nil {
-						return err
+				// Inbound-centric save: only Name is required (Host optional).
+				// Legacy v1 saves with RealityPort/HYPort still validate and persist Spec.
+				if r.RealityPort > 0 || r.HYPort > 0 {
+					if !r.Valid() {
+						return errors.New("invalid name, host, SNI or port")
 					}
+					var existing service.NodeSpec
+					if n.ID != 0 && n.Spec != "" {
+						if err := json.Unmarshal([]byte(n.Spec), &existing); err != nil {
+							return err
+						}
+					}
+					r.RealityClients = existing.RealityClients
+					r.HYClients = existing.HYClients
+					if r.RealityClients == nil {
+						r.RealityClients = []uint{}
+					}
+					if r.HYClients == nil {
+						r.HYClients = []uint{}
+					}
+					b, _ := json.Marshal(r.NodeSpec)
+					fields["host"] = r.Host
+					fields["enabled"] = r.Enabled
+					if n.ID == 0 {
+						token = randomSecret()
+						n = model.RemoteNode{Name: r.Name, Host: r.Host, Enabled: r.Enabled, Spec: string(b), Seed: randomSecret(), TokenHash: fleet.Hash([]byte(token)), Generation: 1}
+						return db.Create(&n).Error
+					}
+					fields["spec"] = string(b)
+					fields["name"] = r.Name
+				} else {
+					name := strings.TrimSpace(r.Name)
+					host := strings.TrimSpace(r.Host)
+					if name == "" || len(name) > 48 {
+						return errors.New("invalid node name")
+					}
+					if host != "" && !fleet.Domain(host) && net.ParseIP(host) == nil {
+						return errors.New("invalid host domain or IP")
+					}
+					if n.ID == 0 {
+						token = randomSecret()
+						n = model.RemoteNode{Name: name, Host: host, Enabled: r.Enabled, Seed: randomSecret(), TokenHash: fleet.Hash([]byte(token)), Generation: 1}
+						return db.Create(&n).Error
+					}
+					fields["name"] = name
+					fields["host"] = host
+					fields["enabled"] = r.Enabled
 				}
-				r.RealityClients = existing.RealityClients
-				r.HYClients = existing.HYClients
-				if r.RealityClients == nil {
-					r.RealityClients = []uint{}
-				}
-				if r.HYClients == nil {
-					r.HYClients = []uint{}
-				}
-				b, _ := json.Marshal(r.NodeSpec)
-				if n.ID == 0 {
-					token = randomSecret()
-					n = model.RemoteNode{Name: r.Name, Spec: string(b), Seed: randomSecret(), TokenHash: fleet.Hash([]byte(token)), Generation: 1}
-					return db.Create(&n).Error
-				}
-				fields["spec"] = string(b)
-				fields["name"] = r.Name
 			default:
 				return errors.New("unknown node action")
 			}
@@ -221,11 +294,6 @@ func AgentSync(c *gin.Context) {
 			return err
 		}
 		now := time.Now().Unix()
-		cfg, pub, err := service.Desired(n, clients, now)
-		if err != nil {
-			return err
-		}
-		reply.Revision = cfg.Revision()
 		fields := map[string]any{"seen": now, "failure": ""}
 		if report.Health != nil {
 			b, _ := json.Marshal(report.Health)
@@ -239,14 +307,36 @@ func AgentSync(c *gin.Context) {
 				fields["failure"] = "rollback failed"
 			}
 		}
-		if report.Applied == reply.Revision && report.Failure == "" {
-			b, _ := json.Marshal(pub)
-			if n.Applied != reply.Revision || n.Published != string(b) {
-				fields["applied"] = reply.Revision
-				fields["published"] = string(b)
+		if report.Protocol >= fleet.ProtocolVersionV2 {
+			allowManaged := report.Health != nil && report.Health.Capabilities != nil && report.Health.Capabilities.ManagedCertificates
+			bundle, err := service.DesiredV2(db, n, clients, now, allowManaged)
+			if err != nil {
+				return err
+			}
+			reply.Protocol = fleet.ProtocolVersionV2
+			reply.Revision = bundle.Revision()
+			if report.Applied == reply.Revision && report.Failure == "" {
+				if n.Applied != reply.Revision {
+					fields["applied"] = reply.Revision
+				}
+			} else {
+				reply.Bundle = &bundle
 			}
 		} else {
-			reply.Config = &cfg
+			cfg, pub, err := service.Desired(n, clients, now)
+			if err != nil {
+				return err
+			}
+			reply.Revision = cfg.Revision()
+			if report.Applied == reply.Revision && report.Failure == "" {
+				b, _ := json.Marshal(pub)
+				if n.Applied != reply.Revision || n.Published != string(b) {
+					fields["applied"] = reply.Revision
+					fields["published"] = string(b)
+				}
+			} else {
+				reply.Config = &cfg
+			}
 		}
 		return db.Model(&n).Updates(fields).Error
 	})

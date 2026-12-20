@@ -47,6 +47,9 @@ func (a *APP) InitMode(mode string) error {
 	if err != nil {
 		return err
 	}
+	if err := service.MigrateRemoteNodes(database.GetDB()); err != nil {
+		return err
+	}
 
 	if mode != "controller" {
 		active, e := service.HandoffOpen(database.GetDB())

@@ -68,7 +68,8 @@ type Response struct {
 	Protocol  int               `json:",omitempty"`
 	Telemetry *TelemetryRequest `json:",omitempty"`
 	Revision  string
-	Config    *Config `json:",omitempty"`
+	Config    *Config   `json:",omitempty"`
+	Bundle    *BundleV2 `json:",omitempty"`
 }
 
 func Hash(b []byte) string        { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
