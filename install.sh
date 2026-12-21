@@ -696,6 +696,14 @@ install_agent() {
         install_atomic s-ui-agent/s-ui-agent.service "$unit" 0644 || return 1
         systemctl daemon-reload || return 1
     fi
+    if [[ $init_system == systemd && ( $role == all || -d /var/lib/s-ui ) ]]; then
+        local dropin=/etc/systemd/system/s-ui-agent.service.d/runtime-lock.conf
+        if [[ ! -e $dropin && ! -L $dropin ]]; then
+            mkdir -p /etc/systemd/system/s-ui-agent.service.d || return 1
+            printf '[Service]\nReadWritePaths=/var/lib/s-ui\n' >"$dropin" || return 1
+            systemctl daemon-reload || return 1
+        fi
+    fi
     if [[ ! -f /usr/bin/s-ui ]] || ! grep -q '^role_command()' /usr/bin/s-ui || [[ ! -x /usr/local/s-ui/sui ]]; then
         install_atomic s-ui-agent/s-ui.sh /usr/bin/s-ui 0755 || return 1
     fi
