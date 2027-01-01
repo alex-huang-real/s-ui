@@ -92,7 +92,7 @@ func LocalNodeStatus(db *gorm.DB) (LocalStatus, error) {
 		return status, err
 	}
 	var ins []model.Inbound
-	if err := db.Select("id,tag,type,enable").Order("id").Find(&ins).Error; err != nil {
+	if err := db.Select("id,tag,type,enable").Where("node_id = 0").Order("id").Find(&ins).Error; err != nil {
 		return status, err
 	}
 	for _, in := range ins {

@@ -79,3 +79,49 @@ func TestHandoffAccounting(t *testing.T) {
 		t.Fatal("stale seal closed new epoch")
 	}
 }
+
+func TestRemoteInboundsIgnoredByLocalConfigAndHandoff(t *testing.T) {
+	lifecycleService(t)
+	old := runtimeMode
+	defer func() { runtimeMode = old }()
+	InitRuntime("controller", nil)
+	db := database.GetDB()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	root := t.TempDir()
+	dir, lock := filepath.Join(root, "handoff"), filepath.Join(root, "lock")
+	must(db.Create(&model.Inbound{Type: "hysteria2", Tag: "local-hy", Enable: true, Options: json.RawMessage(`{"listen_port":443}`)}).Error)
+	must(BeginHandoff(db, dir, lock))
+
+	// Simulate fleet v2 projecting a remote node's inbound into the shared inbounds table.
+	must(db.Create(&model.Inbound{NodeId: 1, Type: "vless", Tag: "remote-1-NTT-reality", Enable: true, Options: json.RawMessage(`{"listen_port":8443}`)}).Error)
+	must(db.Create(&model.Inbound{NodeId: 1, Type: "hysteria2", Tag: "remote-1-NTT-hy2", Enable: true, Options: json.RawMessage(`{"listen_port":8444}`)}).Error)
+
+	// GetAllConfig must only include local (node_id = 0) inbounds.
+	cfgs, err := (&InboundService{}).GetAllConfig(db)
+	must(err)
+	if len(cfgs) != 1 {
+		t.Fatalf("expected 1 local inbound in GetAllConfig, got %d: %s", len(cfgs), cfgs)
+	}
+
+	// LocalNodeStatus must only count/list local inbounds.
+	st, err := LocalNodeStatus(db)
+	must(err)
+	if len(st.Inbounds) != 1 || st.Inbounds[0].Tag != "local-hy" {
+		t.Fatalf("expected only local-hy in LocalNodeStatus, got %+v", st.Inbounds)
+	}
+	if st.Failure != "" {
+		t.Fatalf("unexpected LocalNodeStatus failure: %s", st.Failure)
+	}
+
+	// SyncLocal must still succeed without reporting "local template changed".
+	var b fleet.LocalBundle
+	must(fleet.ReadState(dir, "bundle.json", &b))
+	if _, err := SyncLocal(db, b.Token, fleet.Report{Epoch: b.Epoch}); err != nil {
+		t.Fatalf("SyncLocal failed after remote inbound inserted: %v", err)
+	}
+}

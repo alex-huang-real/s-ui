@@ -244,7 +244,7 @@ func (s *InboundService) UpdateOutJsons(tx *gorm.DB, inboundIds []uint, hostname
 func (s *InboundService) GetAllConfig(db *gorm.DB) ([]json.RawMessage, error) {
 	var inboundsJson []json.RawMessage
 	var inbounds []*model.Inbound
-	err := db.Model(model.Inbound{}).Preload("Tls").Where("enable = ?", true).Find(&inbounds).Error
+	err := db.Model(model.Inbound{}).Preload("Tls").Where("enable = ? AND node_id = 0", true).Find(&inbounds).Error
 	if err != nil {
 		return nil, err
 	}
@@ -403,8 +403,9 @@ func (s *InboundService) UpdateInboundsUsers(tx *gorm.DB, ids []uint) error {
 		return nil
 	}
 	var inbounds []*model.Inbound
-	// A disabled inbound is not in the core, and re-adding it here would turn it back on
-	err := tx.Model(model.Inbound{}).Preload("Tls").Where("id in ? AND enable = ?", ids, true).Find(&inbounds).Error
+	// A disabled inbound is not in the core, and re-adding it here would turn it back on.
+	// Remote node inbounds (node_id > 0) are managed by node agents, never the local core.
+	err := tx.Model(model.Inbound{}).Preload("Tls").Where("id in ? AND enable = ? AND node_id = 0", ids, true).Find(&inbounds).Error
 	if err != nil {
 		return err
 	}
@@ -454,7 +455,7 @@ func (s *InboundService) RestartInbounds(tx *gorm.DB, ids []uint) error {
 		return nil
 	}
 	var inbounds []*model.Inbound
-	err := tx.Model(model.Inbound{}).Preload("Tls").Where("id in ? AND enable = ?", ids, true).Find(&inbounds).Error
+	err := tx.Model(model.Inbound{}).Preload("Tls").Where("id in ? AND enable = ? AND node_id = 0", ids, true).Find(&inbounds).Error
 	if err != nil {
 		return err
 	}
