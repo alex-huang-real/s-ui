@@ -124,4 +124,14 @@ func TestRemoteInboundsIgnoredByLocalConfigAndHandoff(t *testing.T) {
 	if _, err := SyncLocal(db, b.Token, fleet.Report{Epoch: b.Epoch}); err != nil {
 		t.Fatalf("SyncLocal failed after remote inbound inserted: %v", err)
 	}
+
+	// Saving a remote inbound (node_id > 0) must be allowed during handoff,
+	// while saving a local inbound (node_id = 0) stays locked.
+	svc := InitRuntime("controller", nil)
+	if _, err := svc.Save("inbounds", "edit", json.RawMessage(`{"id":1,"node_id":0,"type":"hysteria2","tag":"local-hy","enable":true,"listen_port":443}`), "", "test", "localhost"); err == nil {
+		t.Fatal("local inbound edit must remain locked during handoff")
+	}
+	if _, err := svc.Save("inbounds", "edit", json.RawMessage(`{"id":2,"node_id":1,"type":"vless","tag":"remote-1-NTT-reality","enable":true,"listen_port":8443}`), "", "test", "localhost"); err != nil {
+		t.Fatalf("remote inbound edit must be allowed during handoff: %v", err)
+	}
 }

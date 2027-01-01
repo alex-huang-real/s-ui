@@ -442,7 +442,7 @@ func (s *ConfigService) Save(obj string, act string, data json.RawMessage, initU
 		if err != nil {
 			return nil, err
 		}
-		if active && obj != "clients" && obj != "settings" {
+		if active && obj != "clients" && obj != "settings" && !(obj == "inbounds" && isRemoteInboundSave(tx, act, data)) {
 			err = common.NewError("local template locked during handoff")
 			return nil, err
 		}

@@ -25,6 +25,41 @@ type LocalHandoff struct {
 	Closed                         bool
 }
 
+func isRemoteInboundSave(tx *gorm.DB, act string, data json.RawMessage) bool {
+	switch act {
+	case "new":
+		var payload struct {
+			NodeId uint `json:"node_id"`
+		}
+		return json.Unmarshal(data, &payload) == nil && payload.NodeId > 0
+	case "edit":
+		var payload struct {
+			Id     uint `json:"id"`
+			NodeId uint `json:"node_id"`
+		}
+		if json.Unmarshal(data, &payload) != nil || payload.Id == 0 || payload.NodeId == 0 {
+			return false
+		}
+		var existing model.Inbound
+		if tx.Select("node_id").First(&existing, payload.Id).Error != nil {
+			return false
+		}
+		return existing.NodeId > 0
+	case "del":
+		var tag string
+		if json.Unmarshal(data, &tag) != nil || tag == "" {
+			return false
+		}
+		var existing model.Inbound
+		if tx.Select("node_id").Where("tag = ?", tag).First(&existing).Error != nil {
+			return false
+		}
+		return existing.NodeId > 0
+	default:
+		return false
+	}
+}
+
 func HandoffOpen(db *gorm.DB) (bool, error) {
 	// HasTable discards SQL errors. A failed lookup must not grant ownership.
 	var n int64
