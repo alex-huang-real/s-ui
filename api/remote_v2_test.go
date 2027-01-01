@@ -165,6 +165,43 @@ func TestRemoteV2PureNameNodeAndSync(t *testing.T) {
 		t.Fatalf("node.Applied = %q, want %q", node.Applied, r2.Revision)
 	}
 
+	// Simulate a migrated v1->v2 node: Spec is still populated while projected
+	// inbound exists and agent reports a v2 revision without ManagedCertificates.
+	if err := db.Model(&node).Update("spec", `{"Name":"edge-v2","Host":"edge.example.org","SNI":"edge.example.org","RealityPort":443,"HYPort":8443,"Enabled":true}`).Error; err != nil {
+		t.Fatalf("set legacy spec: %v", err)
+	}
+	ackNoCap, _ := json.Marshal(fleet.Report{
+		Protocol: fleet.ProtocolVersionV2,
+		Applied:  r1.Revision,
+		Health:   &fleet.Health{Capabilities: &fleet.Capabilities{ManagedCertificates: false}},
+	})
+	wAckNoCap := request("/agent/sync", string(ackNoCap), token)
+	if wAckNoCap.Code != http.StatusOK {
+		t.Fatalf("sync ackNoCap HTTP %d", wAckNoCap.Code)
+	}
+	wList := request("/api/nodes", "", "")
+	var listResp struct {
+		Success bool
+		Obj     struct {
+			Nodes []struct {
+				ID      uint
+				Ready   bool
+				Applied string
+				Desired string
+			}
+		}
+	}
+	if err := json.Unmarshal(wList.Body.Bytes(), &listResp); err != nil || !listResp.Success || len(listResp.Obj.Nodes) != 1 {
+		t.Fatalf("unexpected /api/nodes response: %s", wList.Body.String())
+	}
+	if !listResp.Obj.Nodes[0].Ready || listResp.Obj.Nodes[0].Applied != listResp.Obj.Nodes[0].Desired {
+		t.Fatalf("expected migrated v2 node Ready=true, got %+v", listResp.Obj.Nodes[0])
+	}
+	// Restore pure v2 node state before the delete assertions below.
+	if err := db.Model(&node).Update("spec", "").Error; err != nil {
+		t.Fatalf("clear legacy spec: %v", err)
+	}
+
 	// Delete must fail while enabled or while an inbound is still bound.
 	delFail, _ := json.Marshal(map[string]any{"Action": "delete", "ID": node.ID, "Generation": node.Generation})
 	wDel1 := request("/api/nodes", string(delFail), "")

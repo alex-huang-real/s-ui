@@ -67,28 +67,30 @@ func listNodes(c *gin.Context) {
 		}
 	}
 	for _, n := range nodes {
+		h := healthOf(n)
 		var desired string
-		if n.Spec != "" {
+		if n.Spec == "" || inboundCounts[n.ID] > 0 {
+			allowManaged := h != nil && h.Capabilities != nil && h.Capabilities.ManagedCertificates
+			bundle, err := service.DesiredV2(db, n, clients, time.Now().Unix(), allowManaged)
+			if err != nil {
+				jsonMsg(c, "", err)
+				return
+			}
+			desired = bundle.Revision()
+		} else {
 			cfg, _, err := service.Desired(n, clients, time.Now().Unix())
 			if err != nil {
 				jsonMsg(c, "", err)
 				return
 			}
 			desired = cfg.Revision()
-		} else {
-			bundle, err := service.DesiredV2(db, n, clients, time.Now().Unix(), true)
-			if err != nil {
-				jsonMsg(c, "", err)
-				return
-			}
-			desired = bundle.Revision()
 		}
 		var specRaw json.RawMessage
 		if n.Spec != "" {
 			specRaw = json.RawMessage(n.Spec)
 		}
 		rows = append(rows, gin.H{
-			"Health":       healthOf(n),
+			"Health":       h,
 			"Usage":        usageOf(n),
 			"ID":           n.ID,
 			"Name":         n.Name,

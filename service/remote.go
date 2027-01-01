@@ -196,6 +196,18 @@ func appendPublished(db *gorm.DB, c *model.Client, strict bool) error {
 	}
 	var extra []PublishedLink
 	for _, n := range nodes {
+		var v2Count int64
+		if err := db.Model(&model.Inbound{}).Where("node_id = ?", n.ID).Count(&v2Count).Error; err != nil {
+			if !strict {
+				continue
+			}
+			return err
+		}
+		// Nodes projected into v2 inbounds serve raw client credentials from the
+		// inbounds table; skip stale v1 HMAC-derived links in n.Published.
+		if v2Count > 0 {
+			continue
+		}
 		var published Publication
 		var s NodeSpec
 		if json.Unmarshal([]byte(n.Spec), &s) != nil || !s.Enabled || json.Unmarshal([]byte(n.Published), &published) != nil {
