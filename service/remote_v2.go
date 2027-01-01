@@ -18,6 +18,11 @@ import (
 	"gorm.io/gorm"
 )
 
+func isEmptyJSONObj(raw json.RawMessage) bool {
+	s := strings.TrimSpace(string(raw))
+	return s == "" || s == "{}" || s == "null"
+}
+
 func clientHasInbound(c model.Client, inboundID uint) bool {
 	if len(c.Inbounds) == 0 {
 		return false
@@ -85,15 +90,28 @@ func MigrateRemoteNodes(db *gorm.DB) error {
 			}
 			if s.RealityPort > 0 {
 				tag := fmt.Sprintf("remote-%d-%s-reality", n.ID, s.Name)
-				var existing int64
-				if err := tx.Model(&model.Inbound{}).Where("tag = ?", tag).Count(&existing).Error; err != nil {
+				key, err := ecdh.X25519().NewPrivateKey(derive("reality"))
+				if err != nil {
 					return err
 				}
-				if existing == 0 {
-					key, err := ecdh.X25519().NewPrivateKey(derive("reality"))
-					if err != nil {
-						return err
-					}
+				shortID := hex.EncodeToString(derive("sid")[:8])
+				enc := base64.RawURLEncoding.EncodeToString
+				tlsClient, _ := json.Marshal(map[string]any{
+					"enabled":     true,
+					"server_name": s.SNI,
+					"utls": map[string]any{
+						"enabled":     true,
+						"fingerprint": "chrome",
+					},
+					"reality": map[string]any{
+						"enabled":    true,
+						"public_key": enc(key.PublicKey().Bytes()),
+						"short_id":   shortID,
+					},
+				})
+				var existingIn model.Inbound
+				err = tx.Preload("Tls").Where("tag = ?", tag).First(&existingIn).Error
+				if errors.Is(err, gorm.ErrRecordNotFound) {
 					handshakePort := s.RealityHandshakePort
 					if handshakePort == 0 {
 						handshakePort = 443
@@ -102,7 +120,6 @@ func MigrateRemoteNodes(db *gorm.DB) error {
 					if listen == "" {
 						listen = "0.0.0.0"
 					}
-					enc := base64.RawURLEncoding.EncodeToString
 					opts, _ := json.Marshal(map[string]any{
 						"listen":      listen,
 						"listen_port": s.RealityPort,
@@ -113,7 +130,7 @@ func MigrateRemoteNodes(db *gorm.DB) error {
 						"reality": map[string]any{
 							"enabled":     true,
 							"private_key": enc(key.Bytes()),
-							"short_id":    []string{hex.EncodeToString(derive("sid")[:8])},
+							"short_id":    []string{shortID},
 							"handshake":   map[string]any{"server": s.SNI, "server_port": handshakePort},
 						},
 					})
@@ -121,7 +138,7 @@ func MigrateRemoteNodes(db *gorm.DB) error {
 						Name:       tag + "-tls",
 						CertSource: "local",
 						Server:     tlsServer,
-						Client:     json.RawMessage(`{}`),
+						Client:     tlsClient,
 					}
 					if err := tx.Create(&tlsRow).Error; err != nil {
 						return err
@@ -142,22 +159,30 @@ func MigrateRemoteNodes(db *gorm.DB) error {
 							return err
 						}
 					}
+				} else if err != nil {
+					return err
+				} else if existingIn.Tls != nil && isEmptyJSONObj(existingIn.Tls.Client) {
+					if err := tx.Model(&model.Tls{}).Where("id = ?", existingIn.Tls.Id).Update("client", json.RawMessage(tlsClient)).Error; err != nil {
+						return err
+					}
 				}
 			}
 			if s.HYPort > 0 {
 				tag := fmt.Sprintf("remote-%d-%s-hy2", n.ID, s.Name)
-				var existing int64
-				if err := tx.Model(&model.Inbound{}).Where("tag = ?", tag).Count(&existing).Error; err != nil {
-					return err
+				hySNI := s.HYSNI
+				if hySNI == "" {
+					hySNI = s.Host
 				}
-				if existing == 0 {
+				tlsClient, _ := json.Marshal(map[string]any{
+					"enabled":     true,
+					"server_name": hySNI,
+				})
+				var existingIn model.Inbound
+				err := tx.Preload("Tls").Where("tag = ?", tag).First(&existingIn).Error
+				if errors.Is(err, gorm.ErrRecordNotFound) {
 					listen := s.Listen
 					if listen == "" {
 						listen = "0.0.0.0"
-					}
-					hySNI := s.HYSNI
-					if hySNI == "" {
-						hySNI = s.Host
 					}
 					optMap := map[string]any{
 						"listen":      listen,
@@ -184,7 +209,7 @@ func MigrateRemoteNodes(db *gorm.DB) error {
 						Name:       tag + "-tls",
 						CertSource: "local",
 						Server:     tlsServer,
-						Client:     json.RawMessage(`{}`),
+						Client:     tlsClient,
 					}
 					if err := tx.Create(&tlsRow).Error; err != nil {
 						return err
@@ -204,6 +229,12 @@ func MigrateRemoteNodes(db *gorm.DB) error {
 						if err := addClientInbound(tx, cid, in.Id); err != nil {
 							return err
 						}
+					}
+				} else if err != nil {
+					return err
+				} else if existingIn.Tls != nil && isEmptyJSONObj(existingIn.Tls.Client) {
+					if err := tx.Model(&model.Tls{}).Where("id = ?", existingIn.Tls.Id).Update("client", json.RawMessage(tlsClient)).Error; err != nil {
+						return err
 					}
 				}
 			}
