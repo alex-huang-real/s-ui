@@ -56,7 +56,7 @@ func (j *JsonService) getJSON(client *model.Client) (*string, []string, error) {
 		return nil, nil, err
 	}
 
-	outbounds, outTags, err := j.getOutbounds(client.Config, inDatas, nodeRemark(&j.SettingService, client))
+	outbounds, outTags, err := j.getOutboundsWithRemoteRemark(client.Config, inDatas, nodeRemark(&j.SettingService, client), remoteRemarkPrefix(&j.SettingService, client))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -163,6 +163,10 @@ func applyDefaultHost(out map[string]interface{}) {
 }
 
 func (j *JsonService) getOutbounds(clientConfig json.RawMessage, inbounds []*model.Inbound, clientRemark string) (*[]map[string]interface{}, *[]string, error) {
+	return j.getOutboundsWithRemoteRemark(clientConfig, inbounds, clientRemark, clientRemark)
+}
+
+func (j *JsonService) getOutboundsWithRemoteRemark(clientConfig json.RawMessage, inbounds []*model.Inbound, localRemark string, remoteRemark string) (*[]map[string]interface{}, *[]string, error) {
 	var outbounds []map[string]interface{}
 	var configs map[string]interface{}
 	outTags := []string{}
@@ -254,8 +258,12 @@ func (j *JsonService) getOutbounds(clientConfig json.RawMessage, inbounds []*mod
 					outbound["server"] = util.NormalizeHost(host)
 				}
 			}
+			remarkPrefix := localRemark
+			if inData.NodeId > 0 {
+				remarkPrefix = remoteRemark
+			}
 			applyDefaultHost(outbound)
-			tag = util.JoinRemark(clientRemark, tag)
+			tag = util.JoinRemark(remarkPrefix, tag)
 			takenTags[tag] = true
 			outbound["tag"] = tag
 			// For mixed protocol, use separated socks and http
@@ -300,7 +308,11 @@ func (j *JsonService) getOutbounds(clientConfig json.RawMessage, inbounds []*mod
 				// needs disambiguating when the addresses don't already carry
 				// distinct remarks. Numbering every one of them renamed nodes
 				// that had no conflict to begin with.
-				newTag := uniqueOutboundTag(util.JoinRemark(clientRemark, tag+remark), takenTags)
+				remarkPrefix := localRemark
+				if inData.NodeId > 0 {
+					remarkPrefix = remoteRemark
+				}
+				newTag := uniqueOutboundTag(util.JoinRemark(remarkPrefix, tag+remark), takenTags)
 				takenTags[newTag] = true
 				newOut["tag"] = newTag
 				// For mixed protocol, use separated socks and http

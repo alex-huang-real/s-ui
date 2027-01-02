@@ -78,7 +78,7 @@ func (s *ClashService) getClash(client *model.Client) (*string, []string, error)
 		return nil, nil, err
 	}
 
-	outbounds, outTags, err := s.getOutbounds(client.Config, inDatas, nodeRemark(&s.SettingService, client))
+	outbounds, outTags, err := s.getOutboundsWithRemoteRemark(client.Config, inDatas, nodeRemark(&s.SettingService, client), remoteRemarkPrefix(&s.SettingService, client))
 	if err != nil {
 		return nil, nil, err
 	}
